@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- eJournal Bullet Journal - Isotipo Minimalista 20x20mm para Fusion 360 -->
+<!-- Optimizado para Autodesk Fusion 360 (Insert -> Insert SVG): solo contornos cerrados sin trazos abiertos -->
+<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 100 100">
+  <g id="eJournal_Logo_3D" fill="#2C2C2C" fill-rule="evenodd" stroke="none">
+    <path d="M 50.000 7.500 C 51.710 15.910, 55.250 20.290, 62.500 22.000 C 55.250 23.710, 51.710 28.090, 50.000 36.500 C 48.290 28.090, 44.750 23.710, 37.500 22.000 C 44.750 20.290, 48.290 15.910, 50.000 7.500 Z"/>
+    <path d="M 46.800 43.500 C 37.000 37.000, 22.000 36.500, 10.000 41.000 L 10.000 68.000 C 22.000 63.500, 37.000 64.000, 46.800 70.500 Z"/>
+    <path d="M 53.200 43.500 C 63.000 37.000, 78.000 36.500, 90.000 41.000 L 90.000 68.000 C 78.000 63.500, 63.000 64.000, 53.200 70.500 Z"/>
+    <path d="M 44.000 75.500 L 56.000 75.500 L 56.000 93.000 L 50.000 87.500 L 44.000 93.000 Z"/>
+  </g>
+</svg>
