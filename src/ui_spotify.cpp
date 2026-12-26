@@ -1,4 +1,5 @@
 #include "ui_spotify.h"
+#include "ui_fonts.h"
 #include "spotify_client.h"
 #include "config.h"
 #include "i18n.h"
@@ -287,7 +288,7 @@ static void rebuildWeeklyTrackList() {
             ? "Play music on your phone to populate your weekly chart."
             : "Escucha musica en tu movil para llenar tu ranking semanal.";
         lv_label_set_text(empty, msg);
-        lv_obj_set_style_text_font(empty, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(empty, &ui_font_12, 0);
         lv_obj_set_style_text_color(empty, lv_color_hex(SP_INK_MUTED), 0);
         return;
     }
@@ -314,7 +315,7 @@ static void rebuildWeeklyTrackList() {
         snprintf(line, sizeof(line), "#%u %s - %s",
                  (unsigned)(i + 1), t.title.c_str(), t.artist.c_str());
         lv_label_set_text(lblMain, line);
-        lv_obj_set_style_text_font(lblMain, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(lblMain, &ui_font_12, 0);
         lv_obj_set_style_text_color(lblMain, lv_color_hex(SP_INK), 0);
         lv_obj_align(lblMain, LV_ALIGN_LEFT_MID, 0, 0);
 
@@ -326,7 +327,7 @@ static void rebuildWeeklyTrackList() {
             snprintf(cBuf, sizeof(cBuf), "%s", LV_SYMBOL_PLAY);
         }
         lv_label_set_text(lblCnt, cBuf);
-        lv_obj_set_style_text_font(lblCnt, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(lblCnt, &ui_font_12, 0);
         lv_obj_set_style_text_color(lblCnt, lv_color_hex(i == 0 ? SP_WOOD : SP_SAGE), 0);
         lv_obj_align(lblCnt, LV_ALIGN_RIGHT_MID, 0, 0);
     }
@@ -344,7 +345,7 @@ static void rebuildWeeklyTrackList() {
         lv_obj_set_width(lblArts, 208);
         lv_label_set_long_mode(lblArts, LV_LABEL_LONG_WRAP);
         lv_label_set_text(lblArts, arts.c_str());
-        lv_obj_set_style_text_font(lblArts, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(lblArts, &ui_font_12, 0);
         lv_obj_set_style_text_color(lblArts, lv_color_hex(SP_WOOD), 0);
     }
 }
@@ -587,20 +588,20 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
     s_lblQrHint = lv_label_create(qrBox);
     lv_label_set_text(s_lblQrHint, "QR Login Spotify");
-    lv_obj_set_style_text_font(s_lblQrHint, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblQrHint, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblQrHint, lv_color_hex(SP_WOOD), 0);
     lv_obj_align(s_lblQrHint, LV_ALIGN_BOTTOM_MID, 0, -4);
 
     s_lblPairTitle = lv_label_create(s_pairCard);
     lv_obj_set_pos(s_lblPairTitle, 144, 2);
-    lv_obj_set_style_text_font(s_lblPairTitle, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblPairTitle, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblPairTitle, lv_color_hex(SP_EMERALD), 0);
 
     s_lblPairBody = lv_label_create(s_pairCard);
     lv_obj_set_width(s_lblPairBody, 296);
     lv_obj_set_pos(s_lblPairBody, 144, 24);
     lv_label_set_long_mode(s_lblPairBody, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(s_lblPairBody, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblPairBody, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblPairBody, lv_color_hex(SP_INK), 0);
 
     s_btnPairTg = lv_btn_create(s_pairCard);
@@ -614,7 +615,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
     lv_obj_add_event_cb(s_btnPairTg, onSendTgLinkClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblPairTg = lv_label_create(s_btnPairTg);
-    lv_obj_set_style_text_font(s_lblPairTg, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblPairTg, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblPairTg, lv_color_hex(SP_CARD_CREAM), 0);
     lv_obj_center(s_lblPairTg);
 
@@ -627,7 +628,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
     lv_obj_add_event_cb(s_btnPairBackOrNew, onPairSecondaryClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblPairBackOrNew = lv_label_create(s_btnPairBackOrNew);
-    lv_obj_set_style_text_font(s_lblPairBackOrNew, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblPairBackOrNew, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblPairBackOrNew, lv_color_hex(SP_CARD_CREAM), 0);
     lv_obj_center(s_lblPairBackOrNew);
 
@@ -669,7 +670,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
     s_lblPhoneOut = lv_label_create(s_btnPhoneOut);
     lv_obj_set_width(s_lblPhoneOut, 188);
     lv_label_set_long_mode(s_lblPhoneOut, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblPhoneOut, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblPhoneOut, &ui_font_12, 0);
     lv_obj_set_style_text_align(s_lblPhoneOut, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(s_lblPhoneOut);
 
@@ -709,14 +710,14 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
     lv_obj_set_width(s_lblNowTitle, 130);
     lv_obj_set_pos(s_lblNowTitle, 54, 34);
     lv_label_set_long_mode(s_lblNowTitle, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_font(s_lblNowTitle, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblNowTitle, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblNowTitle, lv_color_hex(SP_INK), 0);
 
     s_lblNowArtist = lv_label_create(leftCard);
     lv_obj_set_width(s_lblNowArtist, 130);
     lv_obj_set_pos(s_lblNowArtist, 54, 53);
     lv_label_set_long_mode(s_lblNowArtist, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblNowArtist, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblNowArtist, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblNowArtist, lv_color_hex(SP_WOOD), 0);
 
     s_btnLike = lv_btn_create(leftCard);
@@ -732,14 +733,14 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
     s_lblLike = lv_label_create(s_btnLike);
     lv_label_set_text(s_lblLike, "+");
-    lv_obj_set_style_text_font(s_lblLike, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblLike, &ui_font_14, 0);
     lv_obj_center(s_lblLike);
 
     s_lblNowHint = lv_label_create(leftCard);
     lv_obj_set_width(s_lblNowHint, 200);
     lv_obj_set_pos(s_lblNowHint, 10, 79);
     lv_label_set_long_mode(s_lblNowHint, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblNowHint, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblNowHint, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblNowHint, lv_color_hex(SP_INK_MUTED), 0);
 
     // Barra interactiva de posicion en la cancion
@@ -757,13 +758,13 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
     s_lblTimeCur = lv_label_create(leftCard);
     lv_label_set_text(s_lblTimeCur, "00:00");
-    lv_obj_set_style_text_font(s_lblTimeCur, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblTimeCur, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblTimeCur, lv_color_hex(SP_INK_MUTED), 0);
     lv_obj_set_pos(s_lblTimeCur, 10, 112);
 
     s_lblTimeTot = lv_label_create(leftCard);
     lv_label_set_text(s_lblTimeTot, "00:00");
-    lv_obj_set_style_text_font(s_lblTimeTot, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblTimeTot, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblTimeTot, lv_color_hex(SP_INK_MUTED), 0);
     lv_obj_align(s_lblTimeTot, LV_ALIGN_TOP_RIGHT, -10, 112);
 
@@ -782,7 +783,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
         lv_obj_t *l = lv_label_create(b);
         lv_label_set_text(l, sym);
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(l, &ui_font_12, 0);
         lv_obj_set_style_text_color(l, lv_color_hex(SP_INK), 0);
         lv_obj_center(l);
         return b;
@@ -803,7 +804,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
     s_lblPlayPause = lv_label_create(s_btnPlayPause);
     lv_label_set_text(s_lblPlayPause, LV_SYMBOL_PLAY);
-    lv_obj_set_style_text_font(s_lblPlayPause, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(s_lblPlayPause, &ui_font_16, 0);
     lv_obj_set_style_text_color(s_lblPlayPause, lv_color_hex(SP_CARD_CREAM), 0);
     lv_obj_center(s_lblPlayPause);
 
@@ -836,7 +837,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
     s_lblVolume = lv_label_create(leftCard);
     lv_label_set_text(s_lblVolume, LV_SYMBOL_VOLUME_MAX " 70%");
-    lv_obj_set_style_text_font(s_lblVolume, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblVolume, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblVolume, lv_color_hex(SP_WOOD), 0);
     lv_obj_set_pos(s_lblVolume, 72, 177);
 
@@ -881,7 +882,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
         lv_obj_add_event_cb(sb, onSubTabClicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
 
         lv_obj_t *sl = lv_label_create(sb);
-        lv_obj_set_style_text_font(sl, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(sl, &ui_font_12, 0);
         lv_obj_center(sl);
 
         s_subBtns[i] = sb;
@@ -900,7 +901,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
     lv_obj_t *lSync = lv_label_create(btnSync);
     lv_label_set_text(lSync, LV_SYMBOL_REFRESH);
-    lv_obj_set_style_text_font(lSync, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(lSync, &ui_font_12, 0);
     lv_obj_set_style_text_color(lSync, lv_color_hex(SP_GOLD), 0);
     lv_obj_center(lSync);
 
@@ -915,7 +916,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
     lv_obj_t *lAcc = lv_label_create(btnAcc);
     lv_label_set_text(lAcc, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_font(lAcc, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(lAcc, &ui_font_12, 0);
     lv_obj_set_style_text_color(lAcc, lv_color_hex(SP_CARD_CREAM), 0);
     lv_obj_center(lAcc);
 
@@ -935,7 +936,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
     s_lblTopHdr = lv_label_create(s_subPanels[0]);
     lv_obj_set_pos(s_lblTopHdr, 2, 0);
-    lv_obj_set_style_text_font(s_lblTopHdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblTopHdr, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblTopHdr, lv_color_hex(SP_WOOD), 0);
 
     lv_obj_t *topTicket = lv_obj_create(s_subPanels[0]);
@@ -950,7 +951,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
     s_lblTopPlaysBadge = lv_label_create(topTicket);
     lv_label_set_text(s_lblTopPlaysBadge, "TOP #1");
-    lv_obj_set_style_text_font(s_lblTopPlaysBadge, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblTopPlaysBadge, &ui_font_12, 0);
     lv_obj_set_style_bg_color(s_lblTopPlaysBadge, lv_color_hex(SP_WOOD), 0);
     lv_obj_set_style_bg_opa(s_lblTopPlaysBadge, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(s_lblTopPlaysBadge, lv_color_hex(SP_GOLD), 0);
@@ -963,14 +964,14 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
     lv_obj_set_width(s_lblTopTitle, 150);
     lv_obj_set_pos(s_lblTopTitle, 0, 2);
     lv_label_set_long_mode(s_lblTopTitle, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblTopTitle, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblTopTitle, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblTopTitle, lv_color_hex(SP_INK), 0);
 
     s_lblTopArtist = lv_label_create(topTicket);
     lv_obj_set_width(s_lblTopArtist, 206);
     lv_obj_set_pos(s_lblTopArtist, 0, 26);
     lv_label_set_long_mode(s_lblTopArtist, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblTopArtist, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblTopArtist, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblTopArtist, lv_color_hex(SP_WOOD), 0);
 
     s_btnPlayTop1 = lv_btn_create(topTicket);
@@ -982,7 +983,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
     lv_obj_add_event_cb(s_btnPlayTop1, onPlayTop1Clicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblPlayTop1 = lv_label_create(s_btnPlayTop1);
-    lv_obj_set_style_text_font(s_lblPlayTop1, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblPlayTop1, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblPlayTop1, lv_color_hex(SP_CARD_CREAM), 0);
     lv_obj_center(s_lblPlayTop1);
 
@@ -990,7 +991,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
     lv_obj_set_width(s_lblTopMeta, 222);
     lv_obj_set_pos(s_lblTopMeta, 4, 112);
     lv_label_set_long_mode(s_lblTopMeta, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(s_lblTopMeta, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblTopMeta, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblTopMeta, lv_color_hex(SP_INK_MUTED), 0);
 
     // --- Subpanel 1: Musica Mas Escuchada Cada Semana ---
@@ -1000,7 +1001,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
     lv_obj_set_width(s_lblWeekHdr, 224);
     lv_label_set_long_mode(s_lblWeekHdr, LV_LABEL_LONG_DOT);
     lv_obj_set_pos(s_lblWeekHdr, 2, 0);
-    lv_obj_set_style_text_font(s_lblWeekHdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblWeekHdr, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblWeekHdr, lv_color_hex(SP_WOOD), 0);
 
     s_weekList = lv_obj_create(s_subPanels[1]);
@@ -1027,7 +1028,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
     lv_obj_clear_flag(moodBox, LV_OBJ_FLAG_SCROLLABLE);
 
     s_lblMoodPill = lv_label_create(moodBox);
-    lv_obj_set_style_text_font(s_lblMoodPill, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblMoodPill, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblMoodPill, lv_color_hex(SP_GOLD), 0);
     lv_obj_center(s_lblMoodPill);
 
@@ -1039,11 +1040,11 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
         lv_obj_set_width(s_lblGenreNames[i], 172);
         lv_label_set_long_mode(s_lblGenreNames[i], LV_LABEL_LONG_DOT);
         lv_obj_set_pos(s_lblGenreNames[i], 4, gy);
-        lv_obj_set_style_text_font(s_lblGenreNames[i], &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(s_lblGenreNames[i], &ui_font_12, 0);
         lv_obj_set_style_text_color(s_lblGenreNames[i], lv_color_hex(SP_INK), 0);
 
         s_lblGenrePcts[i] = lv_label_create(s_subPanels[2]);
-        lv_obj_set_style_text_font(s_lblGenrePcts[i], &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(s_lblGenrePcts[i], &ui_font_12, 0);
         lv_obj_set_style_text_color(s_lblGenrePcts[i], lv_color_hex(SP_WOOD), 0);
         lv_obj_align(s_lblGenrePcts[i], LV_ALIGN_TOP_RIGHT, -4, gy);
 
@@ -1059,7 +1060,7 @@ lv_obj_t *ui_spotify_build(lv_obj_t *scr) {
 
     s_lblWeekSummary = lv_label_create(s_subPanels[2]);
     lv_obj_set_pos(s_lblWeekSummary, 4, 158);
-    lv_obj_set_style_text_font(s_lblWeekSummary, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblWeekSummary, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblWeekSummary, lv_color_hex(SP_INK_MUTED), 0);
 
     selectSpotifySubTab(0);

@@ -19,6 +19,9 @@ struct BookEntry {
     uint16_t   currentPage = 0;
     uint16_t   estMinutes  = 115;
     bool       completed   = false;
+    uint16_t   publishYear = 0;
+    String     edition;
+    String     coverPath;
 };
 
 struct QuoteEntry {
@@ -91,11 +94,13 @@ void backend_set_spotify_tab_visible(bool visible);
 bool backend_get_snapshot(JournalSnapshot &outSnapshot);
 bool backend_consume_ui_dirty(bool &outNewLetter);
 
-void backend_add_book(const BookEntry &newBook, bool makeActive);
+int  backend_add_book(const BookEntry &newBook, bool makeActive);
+bool backend_set_book_cover(int bookIndex, const String &coverPath);
 void backend_add_quote(const String &quoteText);
 void backend_deliver_secret_letter(const String &secretMessage);
 
 void backend_update_active_book_page(uint16_t newPage);
+void backend_cycle_active_book_format();
 void backend_set_active_book(int bookIndex);
 void backend_mark_letter_read();
 

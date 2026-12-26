@@ -19,7 +19,7 @@ static Arduino_DataBus *s_bus = new Arduino_ESP32QSPI(
 static Arduino_GFX *s_gfx = new Arduino_NV3041A(
     s_bus,
     GFX_NOT_DEFINED, // RST conectado a linea de reset de placa
-    0,               // Orientacion paisaje nativa 480x272
+    2,               // Orientacion paisaje 180 grados (USB-C a la derecha)
     true             // Panel IPS
 );
 
@@ -120,8 +120,8 @@ bool hal_display_init() {
     // 3. Inicializar panel tactil capacitivo GT911 por I2C
     s_touch.begin();
     Wire.setClock(400000UL); // I2C Fast Mode 400 kHz para lectura tactil sin latencia
-    // Nota: en TAMC_GT911, ROTATION_INVERTED mantiene coordenadas nativas (x,y) sin invertir
-    s_touch.setRotation(ROTATION_INVERTED);
+    // Nota: en TAMC_GT911, ROTATION_NORMAL aplica x = width - x, y = height - y (180 grados)
+    s_touch.setRotation(ROTATION_NORMAL);
 
     // 4. Inicializar nucleo LVGL y reservar buffer de renderizado en OPI PSRAM (8MB)
     lv_init();

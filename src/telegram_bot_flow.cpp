@@ -1,6 +1,7 @@
 #include "telegram_bot_flow.h"
 #include "backend_sync.h"
 #include "spotify_client.h"
+#include "cover_manager.h"
 #include "config.h"
 
 #include <WiFiClientSecure.h>
@@ -17,6 +18,7 @@ enum class BotConvStep : uint8_t {
     WAIT_BOOK_FORMAT,
     WAIT_BOOK_CONFIRM,
     WAIT_BOOK_CUSTOM_PAGES,
+    WAIT_BOOK_COVER_PHOTO,
     WAIT_QUOTE_TEXT,
     WAIT_LETTER_TEXT,
     WAIT_SPOTIFY_CLIENT_ID,
@@ -31,12 +33,16 @@ struct PendingBookDraft {
     uint16_t   basePrintPgs  = 0;
     uint16_t   formatPages   = 0;
     uint16_t   estMinutes    = 0;
+    uint32_t   coverId       = 0;
+    uint16_t   publishYear   = 0;
+    String     edition;
     bool       makeActive    = true;
     bool       foundOnline   = false;
 };
 
 static BotConvStep      s_step = BotConvStep::IDLE;
 static PendingBookDraft s_draft;
+static int              s_coverTargetBookIdx = -1;
 
 // ============================================================================
 // Utilidades HTML-Safe, Formato, Duracion y URL Encoding
@@ -139,10 +145,16 @@ static void computeFormatMetricsFromPrintPages(uint16_t printPages,
 static bool lookupBookOnOpenLibrary(const String &query,
                                     String &outTitle,
                                     String &outAuthor,
-                                    uint16_t &outMedianPages) {
+                                    uint16_t &outMedianPages,
+                                    uint32_t &outCoverId,
+                                    uint16_t &outPublishYear,
+                                    String &outEdition) {
     outTitle       = query;
     outAuthor      = "";
     outMedianPages = 0;
+    outCoverId     = 0;
+    outPublishYear = 0;
+    outEdition     = "";
 
     WiFiClientSecure client;
     client.setInsecure();
@@ -150,7 +162,7 @@ static bool lookupBookOnOpenLibrary(const String &query,
 
     HTTPClient http;
     String url = "https://openlibrary.org/search.json?q=" + urlEncode(query) +
-                 "&fields=title,author_name,number_of_pages_median&limit=6";
+                 "&fields=title,author_name,number_of_pages_median,cover_i,first_publish_year,publisher&limit=6";
 
     Serial.printf("[OpenLibrary] GET %s\n", url.c_str());
     http.setConnectTimeout(5000);
@@ -212,6 +224,13 @@ static bool lookupBookOnOpenLibrary(const String &query,
         if (!auths.isNull() && auths.size() > 0) {
             outAuthor = backend_sanitize_text(String((const char *)(auths[0] | "")));
         }
+        outCoverId     = (uint32_t)(first["cover_i"] | 0);
+        outPublishYear = (uint16_t)(first["first_publish_year"] | 0);
+        JsonArray pubs = first["publisher"].as<JsonArray>();
+        if (!pubs.isNull() && pubs.size() > 0) {
+            outEdition = backend_sanitize_text(String((const char *)(pubs[0] | "")));
+            if (outEdition.length() > 36) outEdition = outEdition.substring(0, 36);
+        }
         return false;
     }
 
@@ -223,8 +242,23 @@ static bool lookupBookOnOpenLibrary(const String &query,
         outAuthor = backend_sanitize_text(String((const char *)(auths[0] | "")));
     }
 
-    Serial.printf("[OpenLibrary] Encontrado: '%s' (%s) -> %u pags base\n",
-                  outTitle.c_str(), outAuthor.c_str(), (unsigned)outMedianPages);
+    outCoverId     = (uint32_t)(chosen["cover_i"] | 0);
+    outPublishYear = (uint16_t)(chosen["first_publish_year"] | 0);
+    JsonArray pubs = chosen["publisher"].as<JsonArray>();
+    if (!pubs.isNull() && pubs.size() > 0) {
+        outEdition = backend_sanitize_text(String((const char *)(pubs[0] | "")));
+        if (outEdition.length() > 36) outEdition = outEdition.substring(0, 36);
+    }
+    if (outCoverId == 0) {
+        for (JsonObject d : docs) {
+            uint32_t cid = (uint32_t)(d["cover_i"] | 0);
+            if (cid > 0) { outCoverId = cid; break; }
+        }
+    }
+
+    Serial.printf("[OpenLibrary] Encontrado: '%s' (%s, %u, %s) -> %u pags, cover_i=%lu\n",
+                  outTitle.c_str(), outAuthor.c_str(), (unsigned)outPublishYear,
+                  outEdition.c_str(), (unsigned)outMedianPages, (unsigned long)outCoverId);
     return true;
 }
 
@@ -259,8 +293,9 @@ static void sendMainMenu(UniversalTelegramBot &bot, const String &chatId, AppLan
              "[{\"text\":\"✨ Salva citazione\",\"callback_data\":\"menu:quote\"},"
              "{\"text\":\"💌 Lettera segreta\",\"callback_data\":\"menu:letter\"}],"
              "[{\"text\":\"🎵 Spotify Connect\",\"callback_data\":\"menu:spotify\"},"
-             "{\"text\":\"📊 Stato diario\",\"callback_data\":\"menu:status\"}],"
-             "[{\"text\":\"🌐 Lingua\",\"callback_data\":\"menu:lang\"}]"
+             "{\"text\":\"🖼️ Copertina\",\"callback_data\":\"menu:cover\"}],"
+             "[{\"text\":\"📊 Stato diario\",\"callback_data\":\"menu:status\"},"
+             "{\"text\":\"🌐 Lingua\",\"callback_data\":\"menu:lang\"}]"
              "]";
     } else if (lang == AppLang::EN) {
         header = (prefixHtml.length() > 0 ? prefixHtml + "\n\n" : "") +
@@ -271,8 +306,9 @@ static void sendMainMenu(UniversalTelegramBot &bot, const String &chatId, AppLan
              "[{\"text\":\"✨ Save a quote\",\"callback_data\":\"menu:quote\"},"
              "{\"text\":\"💌 Secret letter\",\"callback_data\":\"menu:letter\"}],"
              "[{\"text\":\"🎵 Spotify Connect\",\"callback_data\":\"menu:spotify\"},"
-             "{\"text\":\"📊 Journal status\",\"callback_data\":\"menu:status\"}],"
-             "[{\"text\":\"🌐 Language\",\"callback_data\":\"menu:lang\"}]"
+             "{\"text\":\"🖼️ Book cover\",\"callback_data\":\"menu:cover\"}],"
+             "[{\"text\":\"📊 Journal status\",\"callback_data\":\"menu:status\"},"
+             "{\"text\":\"🌐 Language\",\"callback_data\":\"menu:lang\"}]"
              "]";
     } else {
         header = (prefixHtml.length() > 0 ? prefixHtml + "\n\n" : "") +
@@ -283,8 +319,9 @@ static void sendMainMenu(UniversalTelegramBot &bot, const String &chatId, AppLan
              "[{\"text\":\"✨ Guardar cita\",\"callback_data\":\"menu:quote\"},"
              "{\"text\":\"💌 Carta secreta\",\"callback_data\":\"menu:letter\"}],"
              "[{\"text\":\"🎵 Spotify Connect\",\"callback_data\":\"menu:spotify\"},"
-             "{\"text\":\"📊 Estado\",\"callback_data\":\"menu:status\"}],"
-             "[{\"text\":\"🌐 Idioma\",\"callback_data\":\"menu:lang\"}]"
+             "{\"text\":\"🖼️ Cambiar portada\",\"callback_data\":\"menu:cover\"}],"
+             "[{\"text\":\"📊 Estado\",\"callback_data\":\"menu:status\"},"
+             "{\"text\":\"🌐 Idioma\",\"callback_data\":\"menu:lang\"}]"
              "]";
     }
 
@@ -382,6 +419,83 @@ static void sendBookLookupProposal(UniversalTelegramBot &bot, const String &chat
     bot.sendMessageWithInlineKeyboard(chatId, msg, "HTML", kb);
 }
 
+static void sendCoverBookSelector(UniversalTelegramBot &bot, const String &chatId, AppLang lang) {
+    JournalSnapshot snap;
+    backend_get_snapshot(snap);
+    if (snap.books.empty()) {
+        String emptyMsg = (lang == AppLang::IT) ? "La tua biblioteca è vuota. Aggiungi prima un libro!"
+                        : (lang == AppLang::EN) ? "Your library is empty. Add a book first!"
+                                                : "Tu biblioteca está vacía. ¡Añade primero un libro!";
+        sendMainMenu(bot, chatId, lang, emptyMsg);
+        return;
+    }
+
+    String kb = "[";
+    size_t maxList = snap.books.size();
+    if (maxList > 10) maxList = 10;
+    for (size_t i = 0; i < maxList; ++i) {
+        String t = snap.books[i].title;
+        if (t.length() > 26) t = t.substring(0, 26) + "...";
+        t.replace("\"", "'");
+        t.replace("\\", "");
+        String icon = snap.books[i].coverPath.length() > 0 ? "🖼️ " : "📖 ";
+        kb += "[{\"text\":\"" + icon + t + "\",\"callback_data\":\"cover:book:" + String((unsigned)i) + "\"}],";
+    }
+    const char *cancelLbl = (lang == AppLang::IT) ? "❌ Annulla"
+                          : (lang == AppLang::EN) ? "❌ Cancel" : "❌ Cancelar";
+    kb += "[{\"text\":\"" + String(cancelLbl) + "\",\"callback_data\":\"flow:cancel\"}]]";
+
+    String hdr = (lang == AppLang::IT) ? "🖼️ Scegli il libro di cui vuoi cambiare la copertina:"
+               : (lang == AppLang::EN) ? "🖼️ Choose the book whose cover you want to update:"
+                                       : "🖼️ Elige el libro al que quieres cambiar la portada:";
+    bot.sendMessageWithInlineKeyboard(chatId, hdr, "HTML", kb);
+}
+
+static void askUserForCoverPhoto(UniversalTelegramBot &bot, const String &chatId, AppLang lang,
+                                 int bookIdx, const String &title, bool wasNotFound) {
+    String safeT = htmlEsc(title);
+    String msg;
+    if (wasNotFound) {
+        msg = (lang == AppLang::IT)
+            ? ("🖼️ Non ho trovato la copertina esatta di <b>" + safeT + "</b>.\nVuoi inviarmi una foto per usarla come copertina?")
+            : (lang == AppLang::EN)
+            ? ("🖼️ Couldn't find the exact cover for <b>" + safeT + "</b>.\nWould you like to send a photo to use as its cover?")
+            : ("🖼️ No encontré la portada exacta de <b>" + safeT + "</b>.\n¿Quieres enviarme una foto para usarla como cubierta?");
+    } else {
+        msg = (lang == AppLang::IT)
+            ? ("📸 Vuoi caricare una foto personalizzata per <b>" + safeT + "</b>?")
+            : (lang == AppLang::EN)
+            ? ("📸 Would you like to upload a custom cover photo for <b>" + safeT + "</b>?")
+            : ("📸 ¿Quieres subir una foto personalizada para la portada de <b>" + safeT + "</b>?");
+    }
+
+    String kb = "["
+                "[{\"text\":\"" + String((lang == AppLang::IT) ? "📸 Sì, invia foto" : (lang == AppLang::EN ? "📸 Yes, send photo" : "📸 Sí, enviar foto")) +
+                "\",\"callback_data\":\"cover:ask:" + String(bookIdx) + "\"},"
+                "{\"text\":\"" + String((lang == AppLang::IT) ? "⏭️ Salta" : (lang == AppLang::EN ? "⏭️ Skip" : "⏭️ Omitir")) +
+                "\",\"callback_data\":\"cover:skip\"}]"
+                "]";
+    bot.sendMessageWithInlineKeyboard(chatId, msg, "HTML", kb);
+}
+
+static bool tryFetchExactCoverForBook(int bookIdx, const String &title, uint32_t knownCoverId) {
+    uint32_t cid = knownCoverId;
+    if (cid == 0) {
+        String t, a, ed;
+        uint16_t pgs = 0, yr = 0;
+        lookupBookOnOpenLibrary(title, t, a, pgs, cid, yr, ed);
+    }
+    if (cid == 0) return false;
+
+    String url = "https://covers.openlibrary.org/b/id/" + String((unsigned long)cid) + "-M.jpg?default=false";
+    String path = cover_make_path_for_title(title);
+    if (cover_download_and_save_jpeg(url, path)) {
+        backend_set_book_cover(bookIdx, path);
+        return true;
+    }
+    return false;
+}
+
 static void commitPendingBook(UniversalTelegramBot &bot, const String &chatId, AppLang lang) {
     BookEntry b;
     b.title       = s_draft.resolvedTitle.length() > 0 ? s_draft.resolvedTitle : s_draft.queryTitle;
@@ -392,8 +506,11 @@ static void commitPendingBook(UniversalTelegramBot &bot, const String &chatId, A
     b.estMinutes  = s_draft.estMinutes > 0 ? s_draft.estMinutes
                                            : backend_calc_minutes_for_format_pages(b.totalPages, b.format);
     b.completed   = false;
+    b.publishYear = s_draft.publishYear;
+    b.edition     = s_draft.edition;
 
-    backend_add_book(b, s_draft.makeActive);
+    int addedIdx = backend_add_book(b, s_draft.makeActive);
+    uint32_t coverId = s_draft.coverId;
     s_step = BotConvStep::IDLE;
 
     String durStr    = formatDurationLocalized(b.estMinutes, lang);
@@ -412,7 +529,22 @@ static void commitPendingBook(UniversalTelegramBot &bot, const String &chatId, A
                 String(b.totalPages) + " págs. · ~" + durStr + ")";
     }
 
-    sendMainMenu(bot, chatId, lang, okMsg);
+    if (addedIdx >= 0 && tryFetchExactCoverForBook(addedIdx, b.title, coverId)) {
+        okMsg += (lang == AppLang::IT) ? "\n🖼️ Copertina esatta scaricata sullo schermo!"
+               : (lang == AppLang::EN) ? "\n🖼️ Exact cover downloaded to your eJournal!"
+                                       : "\n🖼️ ¡Portada exacta descargada en tu eJournal!";
+        String kb = "[[{\"text\":\"" + String((lang == AppLang::IT) ? "📸 Cambia copertina con foto" : (lang == AppLang::EN ? "📸 Replace with my photo" : "📸 Cambiar por foto mía")) +
+                    "\",\"callback_data\":\"cover:ask:" + String(addedIdx) + "\"},"
+                    "{\"text\":\"🏠 Menú\",\"callback_data\":\"cover:skip\"}]]";
+        bot.sendMessageWithInlineKeyboard(chatId, okMsg, "HTML", kb);
+    } else {
+        bot.sendMessage(chatId, okMsg, "HTML");
+        if (addedIdx >= 0) {
+            askUserForCoverPhoto(bot, chatId, lang, addedIdx, b.title, true);
+        } else {
+            sendMainMenu(bot, chatId, lang);
+        }
+    }
 }
 
 static void sendStatusReport(UniversalTelegramBot &bot, const String &chatId, AppLang lang) {
@@ -671,6 +803,56 @@ void telegram_bot_handle_update(UniversalTelegramBot &bot, const telegramMessage
             return;
         }
 
+        if (text == "menu:cover") {
+            s_step = BotConvStep::IDLE;
+            bot.answerCallbackQuery(msg.query_id);
+            sendCoverBookSelector(bot, chatId, lang);
+            return;
+        }
+
+        if (text.startsWith("cover:book:")) {
+            int bIdx = text.substring(11).toInt();
+            JournalSnapshot snap;
+            backend_get_snapshot(snap);
+            if (bIdx < 0 || bIdx >= (int)snap.books.size()) {
+                bot.answerCallbackQuery(msg.query_id, "Libro no encontrado");
+                return;
+            }
+            bot.answerCallbackQuery(msg.query_id, "Buscando portada...");
+            const String title = snap.books[bIdx].title;
+            if (tryFetchExactCoverForBook(bIdx, title, 0)) {
+                String okMsg = "🖼️ Portada exacta actualizada para <b>" + htmlEsc(title) + "</b>.";
+                String kb = "[[{\"text\":\"📸 Cambiar por foto mía\",\"callback_data\":\"cover:ask:" + String(bIdx) + "\"},"
+                            "{\"text\":\"🏠 Menú\",\"callback_data\":\"cover:skip\"}]]";
+                bot.sendMessageWithInlineKeyboard(chatId, okMsg, "HTML", kb);
+            } else {
+                askUserForCoverPhoto(bot, chatId, lang, bIdx, title, true);
+            }
+            return;
+        }
+
+        if (text.startsWith("cover:ask:")) {
+            int bIdx = text.substring(10).toInt();
+            s_coverTargetBookIdx = bIdx;
+            s_step = BotConvStep::WAIT_BOOK_COVER_PHOTO;
+            bot.answerCallbackQuery(msg.query_id);
+            String ask = (lang == AppLang::IT)
+                ? "📸 Inviami ora la <b>foto</b> della copertina (come immagine o file JPG):"
+                : (lang == AppLang::EN)
+                ? "📸 Send me the cover <b>photo</b> now (as a photo or JPG file):"
+                : "📸 Envíame ahora la <b>foto</b> de la portada (como foto normal o archivo JPG):";
+            bot.sendMessageWithInlineKeyboard(chatId, ask, "HTML", cancelKeyboardJson(lang));
+            return;
+        }
+
+        if (text == "cover:skip") {
+            s_step = BotConvStep::IDLE;
+            s_coverTargetBookIdx = -1;
+            bot.answerCallbackQuery(msg.query_id);
+            sendMainMenu(bot, chatId, lang);
+            return;
+        }
+
         if (text == "menu:book_now" || text == "menu:book_tbr") {
             s_draft            = PendingBookDraft();
             s_draft.makeActive = (text == "menu:book_now");
@@ -721,11 +903,16 @@ void telegram_bot_handle_update(UniversalTelegramBot &bot, const telegramMessage
                                                      : "Buscando en Open Library...";
             bot.answerCallbackQuery(msg.query_id, waitToast);
 
-            String foundTitle, foundAuthor;
-            uint16_t basePgs = 0;
-            bool ok = lookupBookOnOpenLibrary(s_draft.queryTitle, foundTitle, foundAuthor, basePgs);
+            String foundTitle, foundAuthor, foundEdition;
+            uint16_t basePgs = 0, foundYear = 0;
+            uint32_t foundCoverId = 0;
+            bool ok = lookupBookOnOpenLibrary(s_draft.queryTitle, foundTitle, foundAuthor,
+                                              basePgs, foundCoverId, foundYear, foundEdition);
             s_draft.resolvedTitle = foundTitle;
             s_draft.author        = foundAuthor;
+            s_draft.coverId       = foundCoverId;
+            s_draft.publishYear   = foundYear;
+            s_draft.edition       = foundEdition;
             s_draft.foundOnline   = ok;
             s_draft.basePrintPgs  = basePgs;
 
@@ -796,6 +983,12 @@ void telegram_bot_handle_update(UniversalTelegramBot &bot, const telegramMessage
     if (text == "/debug" || text == "/estado" || text == "/status" || text == "/ping") {
         s_step = BotConvStep::IDLE;
         sendStatusReport(bot, chatId, lang);
+        return;
+    }
+
+    if (text == "/portada" || text == "/cover") {
+        s_step = BotConvStep::IDLE;
+        sendCoverBookSelector(bot, chatId, lang);
         return;
     }
 
@@ -983,5 +1176,157 @@ void telegram_bot_handle_update(UniversalTelegramBot &bot, const telegramMessage
         default:
             sendMainMenu(bot, chatId, lang);
             return;
+    }
+}
+
+bool telegram_bot_is_waiting_photo() {
+    return (s_step == BotConvStep::WAIT_BOOK_COVER_PHOTO && s_coverTargetBookIdx >= 0);
+}
+
+static void processCoverFileId(UniversalTelegramBot &bot, const String &chatId, const String &fileId) {
+    AppLang lang = backend_get_language();
+    if (fileId.length() == 0 || s_coverTargetBookIdx < 0) return;
+
+    JournalSnapshot snap;
+    backend_get_snapshot(snap);
+    if (s_coverTargetBookIdx >= (int)snap.books.size()) {
+        s_step = BotConvStep::IDLE;
+        s_coverTargetBookIdx = -1;
+        return;
+    }
+
+    WiFiClientSecure gfClient;
+    gfClient.setInsecure();
+    gfClient.setTimeout(8);
+    HTTPClient http;
+    String gfUrl = "https://api.telegram.org/bot" + bot.getToken() + "/getFile?file_id=" + urlEncode(fileId);
+    Serial.printf("[CoverTG] getFile file_id=%s\n", fileId.c_str());
+
+    if (!http.begin(gfClient, gfUrl)) {
+        bot.sendMessageWithInlineKeyboard(
+            chatId, "⚠️ No pude conectar con Telegram para descargar la foto.", "HTML", cancelKeyboardJson(lang));
+        return;
+    }
+    http.setConnectTimeout(6000);
+    http.setTimeout(8000);
+    int code = http.GET();
+    String gfResp = (code == 200) ? http.getString() : String("");
+    http.end();
+
+    if (code != 200 || gfResp.length() == 0) {
+        Serial.printf("[CoverTG] getFile HTTP %d\n", code);
+        bot.sendMessageWithInlineKeyboard(
+            chatId, "⚠️ No pude obtener el archivo de Telegram. Inténtalo con otra foto.", "HTML", cancelKeyboardJson(lang));
+        return;
+    }
+
+    DynamicJsonDocument gfDoc(2048);
+    DeserializationError err = deserializeJson(gfDoc, gfResp);
+    if (err || !(gfDoc["ok"] | false)) {
+        Serial.printf("[CoverTG] getFile JSON err: %s | %s\n", err.c_str(), gfResp.c_str());
+        bot.sendMessageWithInlineKeyboard(
+            chatId, "⚠️ Respuesta inválida de Telegram al obtener la foto.", "HTML", cancelKeyboardJson(lang));
+        return;
+    }
+
+    String filePath = gfDoc["result"]["file_path"] | "";
+    if (filePath.length() == 0 || filePath == "null") {
+        Serial.printf("[CoverTG] file_path vacio: %s\n", gfResp.c_str());
+        bot.sendMessageWithInlineKeyboard(
+            chatId, "⚠️ Ruta de foto vacía. Inténtalo de nuevo.", "HTML", cancelKeyboardJson(lang));
+        return;
+    }
+
+    String dlUrl = "https://api.telegram.org/file/bot" + bot.getToken() + "/" + filePath;
+    String outPath = cover_make_path_for_title(snap.books[s_coverTargetBookIdx].title);
+
+    if (cover_download_and_save_jpeg(dlUrl, outPath)) {
+        backend_set_book_cover(s_coverTargetBookIdx, outPath);
+        String title = snap.books[s_coverTargetBookIdx].title;
+        s_step = BotConvStep::IDLE;
+        s_coverTargetBookIdx = -1;
+
+        String okMsg = (lang == AppLang::IT) ? ("🖼️ Copertina aggiornata per <b>" + htmlEsc(title) + "</b>!")
+                     : (lang == AppLang::EN) ? ("🖼️ Cover updated for <b>" + htmlEsc(title) + "</b>!")
+                                             : ("🖼️ ¡Portada actualizada para <b>" + htmlEsc(title) + "</b>!");
+        sendMainMenu(bot, chatId, lang, okMsg);
+    } else {
+        bot.sendMessageWithInlineKeyboard(
+            chatId,
+            "⚠️ No pude procesar esa imagen (usa formato JPG estándar y menor a 350 KB).",
+            "HTML",
+            cancelKeyboardJson(lang));
+    }
+}
+
+void telegram_bot_poll_photo_or_update(UniversalTelegramBot &bot, const String &allowedChatId) {
+    WiFiClientSecure pollClient;
+    pollClient.setInsecure();
+    pollClient.setTimeout(6);
+    HTTPClient http;
+    String url = "https://api.telegram.org/bot" + bot.getToken() + "/getUpdates?offset=" +
+                 String(bot.last_message_received + 1) + "&limit=1";
+    if (!http.begin(pollClient, url)) return;
+    http.setConnectTimeout(5000);
+    http.setTimeout(6000);
+    int code = http.GET();
+    String resp = (code == 200) ? http.getString() : String("");
+    http.end();
+    if (code != 200 || resp.length() == 0) return;
+
+    DynamicJsonDocument doc(12288);
+    if (deserializeJson(doc, resp)) return;
+    if (!(doc["ok"] | false)) return;
+
+    JsonArray res = doc["result"].as<JsonArray>();
+    if (res.isNull() || res.size() == 0) return;
+
+    for (JsonObject upd : res) {
+        long uid = upd["update_id"] | 0L;
+        if (uid > bot.last_message_received) {
+            bot.last_message_received = uid;
+        }
+
+        if (upd.containsKey("callback_query")) {
+            JsonObject cq = upd["callback_query"];
+            telegramMessage m;
+            m.type      = "callback_query";
+            m.text      = cq["data"].as<String>();
+            m.chat_id   = cq["message"]["chat"]["id"].as<String>();
+            m.query_id  = cq["id"].as<String>();
+            if (allowedChatId.length() == 0 || m.chat_id == allowedChatId) {
+                telegram_bot_handle_update(bot, m);
+            }
+            continue;
+        }
+
+        if (upd.containsKey("message")) {
+            JsonObject msg = upd["message"];
+            String chatId = msg["chat"]["id"].as<String>();
+            if (allowedChatId.length() > 0 && chatId != allowedChatId) continue;
+
+            if (msg.containsKey("photo")) {
+                JsonArray photos = msg["photo"].as<JsonArray>();
+                if (!photos.isNull() && photos.size() > 0) {
+                    // Elegir tamano medio (~320-800px) para descargar rapido y con buena nitidez
+                    size_t pickIdx = (photos.size() >= 3) ? (photos.size() - 2) : (photos.size() - 1);
+                    String fileId = photos[pickIdx]["file_id"].as<String>();
+                    processCoverFileId(bot, chatId, fileId);
+                    continue;
+                }
+            }
+            if (msg.containsKey("document")) {
+                String fileId = msg["document"]["file_id"].as<String>();
+                processCoverFileId(bot, chatId, fileId);
+                continue;
+            }
+            if (msg.containsKey("text")) {
+                telegramMessage m;
+                m.type    = "message";
+                m.text    = msg["text"].as<String>();
+                m.chat_id = chatId;
+                telegram_bot_handle_update(bot, m);
+            }
+        }
     }
 }

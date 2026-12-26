@@ -120,6 +120,11 @@ struct UiStrings {
     const char *spUnlinkedBody;
     const char *spLinkBtn;
     const char *spLinkSent;
+
+    // Modal 5: Ficha Detallada de Libro
+    const char *detailMetaFmt;
+    const char *detailReadBtn;
+    const char *detailCloseBtn;
 };
 
 static const UiStrings kStringsES = {
@@ -183,7 +188,10 @@ static const UiStrings kStringsES = {
     "CONECTA TU SPOTIFY CONNECT",
     "Controla desde aqui la musica que escuchas en tu movil con tus cascos y descubre tu estilo musical, tu musica mas escuchada cada semana y tu cancion #1.\n\nEnvia /spotify en Telegram o pulsa abajo para recibir el enlace de conexion en tu movil.",
     "Enviar enlace a Telegram",
-    "!Mira tu chat de Telegram!"
+    "!Mira tu chat de Telegram!",
+    "Año: %s\nEdición: %s\nFormato: %s\nPáginas: %u / %u (%u%%)\nDuración: ~%uh %02um",
+    "Leer ahora",
+    "Cerrar"
 };
 
 static const UiStrings kStringsIT = {
@@ -247,7 +255,10 @@ static const UiStrings kStringsIT = {
     "COLLEGA IL TUO SPOTIFY CONNECT",
     "Controlla da qui la musica che ascolti sul telefono con le tue cuffie e scopri il tuo stile musicale, i brani piu ascoltati ogni settimana e la tua canzone #1.\n\nInvia /spotify su Telegram o tocca qui sotto per ricevere il link sul telefono.",
     "Invia link su Telegram",
-    "Controlla la chat Telegram!"
+    "Controlla la chat Telegram!",
+    "Anno: %s\nEdizione: %s\nFormato: %s\nPagine: %u / %u (%u%%)\nDurata: ~%uh %02um",
+    "Leggi ora",
+    "Chiudi"
 };
 
 static const UiStrings kStringsEN = {
@@ -311,7 +322,10 @@ static const UiStrings kStringsEN = {
     "CONNECT YOUR SPOTIFY",
     "Control the Spotify music playing on your phone & headphones right from your desk, and explore your musical style, weekly most-listened tracks, and #1 song.\n\nSend /spotify on Telegram or tap below to receive the login link on your phone.",
     "Send link to Telegram",
-    "Check your Telegram chat!"
+    "Check your Telegram chat!",
+    "Year: %s\nEdition: %s\nFormat: %s\nPages: %u / %u (%u%%)\nDuration: ~%uh %02um",
+    "Read now",
+    "Close"
 };
 
 static inline const UiStrings &i18n_get(AppLang lang) {

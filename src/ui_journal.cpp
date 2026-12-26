@@ -1,7 +1,10 @@
 #include "ui_journal.h"
 #include "ui_spotify.h"
+#include "ui_fonts.h"
 #include "backend_sync.h"
 #include "hal_display.h"
+#include "cover_manager.h"
+#include "lv_font_latin_ext.h"
 #include "config.h"
 #include "i18n.h"
 
@@ -169,6 +172,27 @@ static lv_obj_t *s_kbWifi            = nullptr;
 static String    s_pendingWifiSsid   = "";
 static bool      s_pendingWifiSaved  = false;
 static bool      s_passMaskEnabled   = false;
+
+// Modal 5: Ficha Detallada de Libro + Portada (con animacion ligera)
+static lv_obj_t     *s_bookDetailOverlay   = nullptr;
+static lv_obj_t     *s_bookDetailCard      = nullptr;
+static lv_obj_t     *s_imgDetailCover      = nullptr;
+static lv_obj_t     *s_detailCoverFallback = nullptr;
+static lv_obj_t     *s_lblDetailCoverTitle = nullptr;
+static lv_obj_t     *s_lblDetailTitle      = nullptr;
+static lv_obj_t     *s_lblDetailAuthor     = nullptr;
+static lv_obj_t     *s_lblDetailMeta       = nullptr;
+static lv_obj_t     *s_lblDetailReadBtn    = nullptr;
+static lv_obj_t     *s_lblDetailCloseBtn   = nullptr;
+static int           s_detailBookIdx       = -1;
+static uint8_t      *s_detailCoverBuf      = nullptr;
+static lv_img_dsc_t  s_detailCoverDsc      = {};
+
+struct ShelfCoverThumb {
+    uint8_t      *buf = nullptr;
+    lv_img_dsc_t  dsc = {};
+};
+static std::vector<ShelfCoverThumb> s_shelfThumbs;
 
 // Forward declarations
 static void applyLanguageStrings();
@@ -561,6 +585,12 @@ static uint32_t uiFormatBadgeHex(BookFormat fmt) {
     }
 }
 
+static void onBookFormatBadgeClicked(lv_event_t *e) {
+    (void)e;
+    if (s_snap.activeBookIndex < 0 || s_snap.activeBookIndex >= (int)s_snap.books.size()) return;
+    backend_cycle_active_book_format();
+}
+
 static void updateBookLabelsForPage(uint16_t page, uint16_t total, uint16_t totalEstMinutes) {
     if (total == 0) total = 1;
     if (page > total) page = total;
@@ -662,21 +692,12 @@ static void onStepPageClicked(lv_event_t *e) {
     }
 }
 
+static void openBookDetailModal(int bookIdx);
+
 static void onBookSpineClicked(lv_event_t *e) {
     int bookIdx = (int)(intptr_t)lv_event_get_user_data(e);
     if (bookIdx < 0 || bookIdx >= (int)s_snap.books.size()) return;
-
-    s_snap.activeBookIndex = bookIdx;
-    backend_set_active_book(bookIdx);
-    refreshHomeView();
-    rebuildBookshelfView();
-
-    if (s_lblOraclePick) {
-        lv_label_set_text(s_lblOraclePick, s_snap.books[bookIdx].title.c_str());
-    }
-    if (s_lblOracleSub) {
-        lv_label_set_text(s_lblOracleSub, tr().oracleSelectedHome);
-    }
+    openBookDetailModal(bookIdx);
 }
 
 // ============================================================================
@@ -1028,6 +1049,55 @@ static void refreshHomeView() {
 }
 
 static lv_obj_t *createBookSpine(lv_obj_t *parent, const BookEntry &book, int bookIdx, uint32_t spineHex) {
+    bool isActive = (bookIdx == s_snap.activeBookIndex);
+
+    // Si el libro tiene portada guardada, mostrar miniatura 46x66 directamente en la estanteria
+    if (book.coverPath.length() > 0) {
+        uint8_t *tBuf = (uint8_t *)heap_caps_malloc(COVER_THUMB_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (tBuf && cover_load_thumb_rgb565_from_fs(book.coverPath, tBuf, COVER_THUMB_BYTES)) {
+            ShelfCoverThumb item;
+            item.buf = tBuf;
+            item.dsc.header.always_zero = 0;
+            item.dsc.header.w           = COVER_THUMB_WIDTH;
+            item.dsc.header.h           = COVER_THUMB_HEIGHT;
+            item.dsc.header.cf          = LV_IMG_CF_TRUE_COLOR;
+            item.dsc.data_size          = COVER_THUMB_BYTES;
+            item.dsc.data               = tBuf;
+            s_shelfThumbs.push_back(item);
+            const lv_img_dsc_t *dscPtr = &s_shelfThumbs.back().dsc;
+
+            lv_obj_t *btn = lv_btn_create(parent);
+            lv_obj_set_size(btn, COVER_THUMB_WIDTH + 4, COVER_THUMB_HEIGHT + 4);
+            lv_obj_set_style_radius(btn, 4, 0);
+            lv_obj_set_style_bg_color(btn, lv_color_hex(HEX_WOOD_DARK), 0);
+            lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+            lv_obj_set_style_pad_all(btn, 0, 0);
+            lv_obj_set_style_shadow_width(btn, 0, 0);
+            lv_obj_set_style_border_width(btn, isActive ? 2 : 1, 0);
+            lv_obj_set_style_border_color(btn, lv_color_hex(isActive ? HEX_GOLD : HEX_WOOD_DARK), 0);
+
+            lv_obj_t *img = lv_img_create(btn);
+            lv_img_set_src(img, dscPtr);
+            lv_obj_center(img);
+
+            if (book.completed) {
+                lv_obj_t *doneBadge = lv_label_create(btn);
+                lv_label_set_text(doneBadge, LV_SYMBOL_OK);
+                lv_obj_set_style_text_font(doneBadge, &ui_font_12, 0);
+                lv_obj_set_style_text_color(doneBadge, lv_color_hex(HEX_CARD_CREAM), 0);
+                lv_obj_set_style_bg_color(doneBadge, lv_color_hex(HEX_SAGE), 0);
+                lv_obj_set_style_bg_opa(doneBadge, LV_OPA_COVER, 0);
+                lv_obj_set_style_radius(doneBadge, 3, 0);
+                lv_obj_set_style_pad_hor(doneBadge, 2, 0);
+                lv_obj_align(doneBadge, LV_ALIGN_TOP_RIGHT, -1, 1);
+            }
+
+            lv_obj_add_event_cb(btn, onBookSpineClicked, LV_EVENT_CLICKED, (void *)(intptr_t)bookIdx);
+            return btn;
+        }
+        if (tBuf) heap_caps_free(tBuf);
+    }
+
     lv_obj_t *btn = lv_btn_create(parent);
     lv_obj_set_size(btn, 66, 70);
     lv_obj_set_style_radius(btn, 4, 0);
@@ -1036,7 +1106,6 @@ static lv_obj_t *createBookSpine(lv_obj_t *parent, const BookEntry &book, int bo
     lv_obj_set_style_pad_all(btn, 4, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
 
-    bool isActive = (bookIdx == s_snap.activeBookIndex);
     lv_obj_set_style_border_width(btn, isActive ? 2 : 1, 0);
     lv_obj_set_style_border_color(btn, lv_color_hex(isActive ? HEX_GOLD : HEX_WOOD_DARK), 0);
 
@@ -1053,22 +1122,22 @@ static lv_obj_t *createBookSpine(lv_obj_t *parent, const BookEntry &book, int bo
     lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, 6);
     lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_height(lbl, 42);
-    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(lbl, &ui_font_12, 0);
     lv_obj_set_style_text_color(lbl, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(lbl, book.title.c_str());
 
     lv_obj_t *lblMeta = lv_label_create(btn);
     lv_obj_align(lblMeta, LV_ALIGN_BOTTOM_MID, 0, 1);
-    lv_obj_set_style_text_font(lblMeta, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(lblMeta, &ui_font_12, 0);
     lv_obj_set_style_text_color(lblMeta, lv_color_hex(HEX_GOLD), 0);
     char metaBuf[24];
     char fmtCh = (book.format == BookFormat::EBOOK) ? 'E'
                : (book.format == BookFormat::PDF)   ? 'P' : 'F';
     if (book.completed) {
-        snprintf(metaBuf, sizeof(metaBuf), LV_SYMBOL_OK " %c%u", fmtCh, (unsigned)book.totalPages);
+        snprintf(metaBuf, sizeof(metaBuf), LV_SYMBOL_OK " %c %u", fmtCh, (unsigned)book.totalPages);
     } else {
-        snprintf(metaBuf, sizeof(metaBuf), "%c\xC2\xB7%up", fmtCh, (unsigned)book.totalPages);
+        snprintf(metaBuf, sizeof(metaBuf), "%c %up", fmtCh, (unsigned)book.totalPages);
     }
     lv_label_set_text(lblMeta, metaBuf);
 
@@ -1087,6 +1156,11 @@ static void rebuildBookshelfView() {
 
     lv_obj_clean(s_shelfPending);
     lv_obj_clean(s_shelfRead);
+    for (auto &t : s_shelfThumbs) {
+        if (t.buf) heap_caps_free(t.buf);
+    }
+    s_shelfThumbs.clear();
+    s_shelfThumbs.reserve(s_snap.books.size());
 
     static const uint32_t kPendingPalette[] = {
         HEX_WOOD, HEX_SPINE_TERRA, HEX_SPINE_SLATE, 0x7A6248
@@ -1112,14 +1186,14 @@ static void rebuildBookshelfView() {
         lv_obj_t *emptyLbl = lv_label_create(s_shelfPending);
         lv_label_set_text(emptyLbl, tr().shelfEmptyTbr);
         lv_obj_set_style_text_color(emptyLbl, lv_color_hex(HEX_INK_MUTED), 0);
-        lv_obj_set_style_text_font(emptyLbl, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(emptyLbl, &ui_font_12, 0);
     }
 
     if (readAdded == 0) {
         lv_obj_t *emptyRead = lv_label_create(s_shelfRead);
         lv_label_set_text(emptyRead, tr().shelfEmptyRead);
         lv_obj_set_style_text_color(emptyRead, lv_color_hex(HEX_INK_MUTED), 0);
-        lv_obj_set_style_text_font(emptyRead, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(emptyRead, &ui_font_12, 0);
     }
 
     if (s_lblOracleSub) {
@@ -1162,7 +1236,7 @@ static void rebuildQuotesView() {
 
         lv_obj_t *quoteMark = lv_label_create(card);
         lv_label_set_text(quoteMark, tr().quoteHeader);
-        lv_obj_set_style_text_font(quoteMark, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(quoteMark, &ui_font_12, 0);
         lv_obj_set_style_text_color(quoteMark, lv_color_hex(HEX_GOLD), 0);
         lv_obj_align(quoteMark, LV_ALIGN_TOP_LEFT, 2, 0);
 
@@ -1170,14 +1244,14 @@ static void rebuildQuotesView() {
         snprintf(idxBuf, sizeof(idxBuf), "%u / %u", (unsigned)(i + 1), (unsigned)total);
         lv_obj_t *lblIdx = lv_label_create(card);
         lv_label_set_text(lblIdx, idxBuf);
-        lv_obj_set_style_text_font(lblIdx, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(lblIdx, &ui_font_12, 0);
         lv_obj_set_style_text_color(lblIdx, lv_color_hex(HEX_SAGE), 0);
         lv_obj_align(lblIdx, LV_ALIGN_TOP_RIGHT, -2, 0);
 
         lv_obj_t *lblText = lv_label_create(card);
         lv_obj_set_width(lblText, 334);
         lv_label_set_long_mode(lblText, LV_LABEL_LONG_WRAP);
-        lv_obj_set_style_text_font(lblText, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_font(lblText, &ui_font_16, 0);
         lv_obj_set_style_text_color(lblText, lv_color_hex(HEX_INK), 0);
         lv_obj_set_style_text_align(lblText, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_text(lblText, q.text.c_str());
@@ -1186,7 +1260,7 @@ static void rebuildQuotesView() {
         lv_obj_t *lblFooter = lv_label_create(card);
         lv_obj_set_width(lblFooter, 334);
         lv_label_set_long_mode(lblFooter, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_font(lblFooter, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(lblFooter, &ui_font_12, 0);
         lv_obj_set_style_text_color(lblFooter, lv_color_hex(HEX_WOOD), 0);
         lv_obj_set_style_text_align(lblFooter, LV_TEXT_ALIGN_RIGHT, 0);
         String foot = "- " + q.date;
@@ -1208,7 +1282,7 @@ static void rebuildWifiPickerList() {
     if (s_snap.wifiScanning) {
         lv_obj_t *lbl = lv_label_create(s_wifiListCont);
         lv_label_set_text(lbl, tr().wifiScanningMsg);
-        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(lbl, &ui_font_14, 0);
         lv_obj_set_style_text_color(lbl, lv_color_hex(HEX_WOOD), 0);
         return;
     }
@@ -1216,7 +1290,7 @@ static void rebuildWifiPickerList() {
     if (s_snap.scannedNetworks.empty()) {
         lv_obj_t *lbl = lv_label_create(s_wifiListCont);
         lv_label_set_text(lbl, tr().wifiNoNetsMsg);
-        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(lbl, &ui_font_12, 0);
         lv_obj_set_style_text_color(lbl, lv_color_hex(HEX_INK_MUTED), 0);
         return;
     }
@@ -1245,7 +1319,7 @@ static void rebuildWifiPickerList() {
             line += tr().wifiSavedTag;
         }
         lv_label_set_text(lblName, line.c_str());
-        lv_obj_set_style_text_font(lblName, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(lblName, &ui_font_14, 0);
         lv_obj_set_style_text_color(lblName, lv_color_hex(isCurrent ? HEX_CARD_CREAM : HEX_INK), 0);
         lv_obj_align(lblName, LV_ALIGN_LEFT_MID, 0, 0);
 
@@ -1253,7 +1327,7 @@ static void rebuildWifiPickerList() {
         char rBuf[24];
         snprintf(rBuf, sizeof(rBuf), "%d dBm", (int)net.rssi);
         lv_label_set_text(lblRssi, rBuf);
-        lv_obj_set_style_text_font(lblRssi, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(lblRssi, &ui_font_12, 0);
         lv_obj_set_style_text_color(lblRssi, lv_color_hex(isCurrent ? HEX_GOLD : HEX_WOOD), 0);
         lv_obj_align(lblRssi, LV_ALIGN_RIGHT_MID, 0, 0);
     }
@@ -1395,6 +1469,125 @@ static void openLetterModal() {
     lv_obj_move_foreground(s_letterOverlay);
 }
 
+static void onDetailCloseClicked(lv_event_t *e) {
+    (void)e;
+    if (s_bookDetailOverlay) {
+        lv_obj_add_flag(s_bookDetailOverlay, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void onDetailReadClicked(lv_event_t *e) {
+    (void)e;
+    if (s_detailBookIdx >= 0 && s_detailBookIdx < (int)s_snap.books.size()) {
+        s_snap.activeBookIndex = s_detailBookIdx;
+        backend_set_active_book(s_detailBookIdx);
+        refreshHomeView();
+        rebuildBookshelfView();
+        if (s_lblOraclePick) {
+            lv_label_set_text(s_lblOraclePick, s_snap.books[s_detailBookIdx].title.c_str());
+        }
+        if (s_lblOracleSub) {
+            lv_label_set_text(s_lblOracleSub, tr().oracleSelectedHome);
+        }
+    }
+    if (s_bookDetailOverlay) {
+        lv_obj_add_flag(s_bookDetailOverlay, LV_OBJ_FLAG_HIDDEN);
+    }
+    selectWheelPanel(0);
+}
+
+static void animDetailCardY(void *obj, int32_t v) {
+    lv_obj_align((lv_obj_t *)obj, LV_ALIGN_CENTER, 0, v);
+}
+
+static void animDetailCardOpa(void *obj, int32_t v) {
+    lv_obj_set_style_opa((lv_obj_t *)obj, (lv_opa_t)v, 0);
+}
+
+static void openBookDetailModal(int bookIdx) {
+    if (!s_bookDetailOverlay || !s_bookDetailCard || bookIdx < 0 || bookIdx >= (int)s_snap.books.size()) return;
+    s_detailBookIdx = bookIdx;
+    const BookEntry &b = s_snap.books[bookIdx];
+
+    if (!s_detailCoverBuf) {
+        s_detailCoverBuf = (uint8_t *)heap_caps_malloc(COVER_IMG_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+
+    bool hasCover = false;
+    if (s_detailCoverBuf && b.coverPath.length() > 0) {
+        hasCover = cover_load_rgb565_from_fs(b.coverPath, s_detailCoverBuf, COVER_IMG_BYTES);
+    }
+
+    if (hasCover) {
+        s_detailCoverDsc.header.always_zero = 0;
+        s_detailCoverDsc.header.w           = COVER_IMG_WIDTH;
+        s_detailCoverDsc.header.h           = COVER_IMG_HEIGHT;
+        s_detailCoverDsc.header.cf          = LV_IMG_CF_TRUE_COLOR;
+        s_detailCoverDsc.data_size          = COVER_IMG_BYTES;
+        s_detailCoverDsc.data               = s_detailCoverBuf;
+        lv_img_set_src(s_imgDetailCover, &s_detailCoverDsc);
+        lv_obj_clear_flag(s_imgDetailCover, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_detailCoverFallback, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_imgDetailCover, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_detailCoverFallback, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(s_lblDetailCoverTitle, b.title.c_str());
+    }
+
+    lv_label_set_text(s_lblDetailTitle, b.title.c_str());
+    lv_label_set_text(s_lblDetailAuthor,
+                      b.author.length() > 0 ? b.author.c_str() : "-");
+
+    uint32_t eh = b.estMinutes / 60U;
+    uint32_t em = b.estMinutes % 60U;
+    uint32_t pct = (b.totalPages > 0) ? ((uint32_t)b.currentPage * 100U / (uint32_t)b.totalPages) : 0U;
+    char yearStr[16];
+    if (b.publishYear > 0) snprintf(yearStr, sizeof(yearStr), "%u", (unsigned)b.publishYear);
+    else snprintf(yearStr, sizeof(yearStr), "-");
+
+    char metaBuf[220];
+    snprintf(metaBuf, sizeof(metaBuf),
+             tr().detailMetaFmt,
+             yearStr,
+             b.edition.length() > 0 ? b.edition.c_str() : "-",
+             uiFormatBadgeStr(b.format),
+             (unsigned)b.currentPage,
+             (unsigned)b.totalPages,
+             (unsigned)pct,
+             (unsigned)eh,
+             (unsigned)em);
+    lv_label_set_text(s_lblDetailMeta, metaBuf);
+    if (s_lblDetailReadBtn) {
+        String rTxt = String(LV_SYMBOL_PLAY " ") + tr().detailReadBtn;
+        lv_label_set_text(s_lblDetailReadBtn, rTxt.c_str());
+    }
+    if (s_lblDetailCloseBtn) lv_label_set_text(s_lblDetailCloseBtn, tr().detailCloseBtn);
+
+    lv_obj_clear_flag(s_bookDetailOverlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_bookDetailOverlay);
+
+    lv_anim_del(s_bookDetailCard, animDetailCardY);
+    lv_anim_del(s_bookDetailCard, animDetailCardOpa);
+
+    lv_anim_t aY;
+    lv_anim_init(&aY);
+    lv_anim_set_var(&aY, s_bookDetailCard);
+    lv_anim_set_values(&aY, 18, 0);
+    lv_anim_set_time(&aY, 150);
+    lv_anim_set_path_cb(&aY, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&aY, animDetailCardY);
+    lv_anim_start(&aY);
+
+    lv_anim_t aOpa;
+    lv_anim_init(&aOpa);
+    lv_anim_set_var(&aOpa, s_bookDetailCard);
+    lv_anim_set_values(&aOpa, 80, 255);
+    lv_anim_set_time(&aOpa, 150);
+    lv_anim_set_path_cb(&aOpa, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&aOpa, animDetailCardOpa);
+    lv_anim_start(&aOpa);
+}
+
 static void openOracleResultModal(int bookIdx) {
     if (!s_oracleOverlay || bookIdx < 0 || bookIdx >= (int)s_snap.books.size()) return;
     const BookEntry &b = s_snap.books[bookIdx];
@@ -1437,13 +1630,13 @@ static void buildTopBar(lv_obj_t *scr) {
 
     lv_obj_t *lblBrand = lv_label_create(bar);
     lv_label_set_text(lblBrand, "eJournal");
-    lv_obj_set_style_text_font(lblBrand, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(lblBrand, &ui_font_14, 0);
     lv_obj_set_style_text_color(lblBrand, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_align(lblBrand, LV_ALIGN_LEFT_MID, 6, -7);
 
     s_lblClockWifi = lv_label_create(bar);
     lv_label_set_text(s_lblClockWifi, "o --:--");
-    lv_obj_set_style_text_font(s_lblClockWifi, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblClockWifi, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblClockWifi, lv_color_hex(HEX_PAPER_RULE), 0);
     lv_obj_align(s_lblClockWifi, LV_ALIGN_LEFT_MID, 6, 8);
 
@@ -1460,7 +1653,7 @@ static void buildTopBar(lv_obj_t *scr) {
         lv_obj_set_style_pad_all(btn, 0, 0);
 
         lv_obj_t *lbl = lv_label_create(btn);
-        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(lbl, &ui_font_12, 0);
         lv_obj_center(lbl);
 
         lv_obj_add_event_cb(btn, onTabClicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
@@ -1482,7 +1675,7 @@ static void buildTopBar(lv_obj_t *scr) {
 
     lv_obj_t *lblEnv = lv_label_create(s_btnEnvelope);
     lv_label_set_text(lblEnv, LV_SYMBOL_ENVELOPE);
-    lv_obj_set_style_text_font(lblEnv, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(lblEnv, &ui_font_14, 0);
     lv_obj_set_style_text_color(lblEnv, lv_color_hex(HEX_GOLD), 0);
     lv_obj_center(lblEnv);
 
@@ -1508,7 +1701,7 @@ static void buildTopBar(lv_obj_t *scr) {
     lv_obj_add_event_cb(s_btnNight, onNightModeClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblNight = lv_label_create(s_btnNight);
-    lv_obj_set_style_text_font(s_lblNight, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblNight, &ui_font_12, 0);
     lv_obj_center(s_lblNight);
 
     // Boton Ruleta de Opciones (Settings Wheel)
@@ -1525,7 +1718,7 @@ static void buildTopBar(lv_obj_t *scr) {
 
     lv_obj_t *lblGear = lv_label_create(s_btnSettings);
     lv_label_set_text(lblGear, LV_SYMBOL_SETTINGS);
-    lv_obj_set_style_text_font(lblGear, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(lblGear, &ui_font_16, 0);
     lv_obj_center(lblGear);
 }
 
@@ -1560,12 +1753,12 @@ static void buildHomeScreen(lv_obj_t *scr) {
     lv_obj_clear_flag(spine, LV_OBJ_FLAG_SCROLLABLE);
 
     s_lblHomeHdr = lv_label_create(card);
-    lv_obj_set_style_text_font(s_lblHomeHdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblHomeHdr, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblHomeHdr, lv_color_hex(HEX_WOOD), 0);
     lv_obj_set_pos(s_lblHomeHdr, 26, 12);
 
     s_lblBookStatus = lv_label_create(card);
-    lv_obj_set_style_text_font(s_lblBookStatus, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblBookStatus, &ui_font_12, 0);
     lv_obj_set_style_bg_color(s_lblBookStatus, lv_color_hex(HEX_SAGE), 0);
     lv_obj_set_style_bg_opa(s_lblBookStatus, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(s_lblBookStatus, lv_color_hex(HEX_CARD_CREAM), 0);
@@ -1575,7 +1768,7 @@ static void buildHomeScreen(lv_obj_t *scr) {
     lv_obj_align(s_lblBookStatus, LV_ALIGN_TOP_RIGHT, -14, 9);
 
     s_lblBookFormat = lv_label_create(card);
-    lv_obj_set_style_text_font(s_lblBookFormat, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblBookFormat, &ui_font_12, 0);
     lv_obj_set_style_bg_color(s_lblBookFormat, lv_color_hex(HEX_WOOD), 0);
     lv_obj_set_style_bg_opa(s_lblBookFormat, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(s_lblBookFormat, lv_color_hex(HEX_GOLD), 0);
@@ -1583,6 +1776,9 @@ static void buildHomeScreen(lv_obj_t *scr) {
     lv_obj_set_style_pad_hor(s_lblBookFormat, 7, 0);
     lv_obj_set_style_pad_ver(s_lblBookFormat, 3, 0);
     lv_obj_align(s_lblBookFormat, LV_ALIGN_TOP_RIGHT, -138, 9);
+    lv_obj_add_flag(s_lblBookFormat, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(s_lblBookFormat, 8);
+    lv_obj_add_event_cb(s_lblBookFormat, onBookFormatBadgeClicked, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *rule = lv_obj_create(card);
     lv_obj_set_size(rule, 414, 1);
@@ -1593,19 +1789,19 @@ static void buildHomeScreen(lv_obj_t *scr) {
     s_lblBookTitle = lv_label_create(card);
     lv_obj_set_width(s_lblBookTitle, 414);
     lv_label_set_long_mode(s_lblBookTitle, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblBookTitle, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(s_lblBookTitle, &ui_font_20, 0);
     lv_obj_set_style_text_color(s_lblBookTitle, lv_color_hex(HEX_INK), 0);
     lv_obj_set_pos(s_lblBookTitle, 26, 40);
 
     s_lblBookAuthor = lv_label_create(card);
     lv_obj_set_width(s_lblBookAuthor, 340);
     lv_label_set_long_mode(s_lblBookAuthor, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblBookAuthor, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblBookAuthor, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblBookAuthor, lv_color_hex(HEX_WOOD), 0);
     lv_obj_set_pos(s_lblBookAuthor, 26, 68);
 
     s_lblBookPages = lv_label_create(card);
-    lv_obj_set_style_text_font(s_lblBookPages, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblBookPages, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblBookPages, lv_color_hex(HEX_INK_MUTED), 0);
     lv_obj_set_pos(s_lblBookPages, 26, 92);
 
@@ -1660,7 +1856,7 @@ static void buildHomeScreen(lv_obj_t *scr) {
 
     s_lblSummary = lv_label_create(view);
     lv_obj_set_pos(s_lblSummary, 14, 206);
-    lv_obj_set_style_text_font(s_lblSummary, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblSummary, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblSummary, lv_color_hex(HEX_INK_MUTED), 0);
 }
 
@@ -1686,7 +1882,7 @@ static void buildBookshelfScreen(lv_obj_t *scr) {
     lv_obj_clear_flag(bookcase, LV_OBJ_FLAG_SCROLLABLE);
 
     s_lblShelfS1 = lv_label_create(bookcase);
-    lv_obj_set_style_text_font(s_lblShelfS1, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblShelfS1, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblShelfS1, lv_color_hex(HEX_WOOD), 0);
     lv_obj_set_pos(s_lblShelfS1, 8, 4);
 
@@ -1712,7 +1908,7 @@ static void buildBookshelfScreen(lv_obj_t *scr) {
     lv_obj_set_style_border_color(plank1, lv_color_hex(HEX_GOLD), 0);
 
     s_lblShelfS2 = lv_label_create(bookcase);
-    lv_obj_set_style_text_font(s_lblShelfS2, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblShelfS2, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblShelfS2, lv_color_hex(HEX_SAGE), 0);
     lv_obj_set_pos(s_lblShelfS2, 8, 108);
 
@@ -1748,14 +1944,14 @@ static void buildBookshelfScreen(lv_obj_t *scr) {
     lv_obj_clear_flag(oracleCard, LV_OBJ_FLAG_SCROLLABLE);
 
     s_lblOracleHdr = lv_label_create(oracleCard);
-    lv_obj_set_style_text_font(s_lblOracleHdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblOracleHdr, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblOracleHdr, lv_color_hex(HEX_WOOD), 0);
     lv_obj_align(s_lblOracleHdr, LV_ALIGN_TOP_MID, 0, 2);
 
     s_lblOraclePick = lv_label_create(oracleCard);
     lv_obj_set_width(s_lblOraclePick, 118);
     lv_label_set_long_mode(s_lblOraclePick, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(s_lblOraclePick, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblOraclePick, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblOraclePick, lv_color_hex(HEX_INK), 0);
     lv_obj_set_style_text_align(s_lblOraclePick, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_lblOraclePick, LV_ALIGN_CENTER, 0, -14);
@@ -1763,7 +1959,7 @@ static void buildBookshelfScreen(lv_obj_t *scr) {
     s_lblOracleSub = lv_label_create(oracleCard);
     lv_obj_set_width(s_lblOracleSub, 118);
     lv_label_set_long_mode(s_lblOracleSub, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(s_lblOracleSub, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblOracleSub, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblOracleSub, lv_color_hex(HEX_SAGE), 0);
     lv_obj_set_style_text_align(s_lblOracleSub, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_lblOracleSub, LV_ALIGN_BOTTOM_MID, 0, -48);
@@ -1779,7 +1975,7 @@ static void buildBookshelfScreen(lv_obj_t *scr) {
     lv_obj_add_event_cb(s_btnOracle, onOracleBtnClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblOracleBtn = lv_label_create(s_btnOracle);
-    lv_obj_set_style_text_font(s_lblOracleBtn, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblOracleBtn, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblOracleBtn, lv_color_hex(HEX_INK), 0);
     lv_obj_center(s_lblOracleBtn);
 }
@@ -1840,7 +2036,7 @@ static void buildQuotesScreen(lv_obj_t *scr) {
 
     s_lblQuotesHint = lv_label_create(view);
     lv_obj_set_pos(s_lblQuotesHint, 48, 206);
-    lv_obj_set_style_text_font(s_lblQuotesHint, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblQuotesHint, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblQuotesHint, lv_color_hex(HEX_INK_MUTED), 0);
 }
 
@@ -1856,7 +2052,7 @@ static lv_obj_t *createWheelSubPanel(lv_obj_t *parent, lv_obj_t **outTitleLbl) {
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *hdr = lv_label_create(panel);
-    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(hdr, &ui_font_12, 0);
     lv_obj_set_style_text_color(hdr, lv_color_hex(HEX_WOOD), 0);
     lv_obj_set_pos(hdr, 0, 0);
     *outTitleLbl = hdr;
@@ -1899,14 +2095,14 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     lv_obj_set_style_bg_color(s_optRoller, lv_color_hex(HEX_CARD_CREAM), LV_PART_MAIN);
     lv_obj_set_style_border_color(s_optRoller, lv_color_hex(HEX_WOOD), LV_PART_MAIN);
     lv_obj_set_style_border_width(s_optRoller, 2, LV_PART_MAIN);
-    lv_obj_set_style_text_font(s_optRoller, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_optRoller, &ui_font_14, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_optRoller, lv_color_hex(HEX_INK_MUTED), LV_PART_MAIN);
     lv_obj_set_style_text_line_space(s_optRoller, 12, LV_PART_MAIN);
 
     lv_obj_set_style_bg_color(s_optRoller, lv_color_hex(HEX_WOOD), LV_PART_SELECTED);
     lv_obj_set_style_border_color(s_optRoller, lv_color_hex(HEX_GOLD), LV_PART_SELECTED);
     lv_obj_set_style_border_width(s_optRoller, 2, LV_PART_SELECTED);
-    lv_obj_set_style_text_font(s_optRoller, &lv_font_montserrat_14, LV_PART_SELECTED);
+    lv_obj_set_style_text_font(s_optRoller, &ui_font_14, LV_PART_SELECTED);
     lv_obj_set_style_text_color(s_optRoller, lv_color_hex(HEX_GOLD), LV_PART_SELECTED);
     lv_obj_add_event_cb(s_optRoller, onOptRollerChanged, LV_EVENT_VALUE_CHANGED, nullptr);
 
@@ -1928,7 +2124,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     s_lblOptBriSub = lv_label_create(p0);
     lv_obj_set_width(s_lblOptBriSub, 254);
     lv_label_set_long_mode(s_lblOptBriSub, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblOptBriSub, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblOptBriSub, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblOptBriSub, lv_color_hex(HEX_INK_MUTED), 0);
     lv_obj_set_pos(s_lblOptBriSub, 0, 28);
 
@@ -1962,7 +2158,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
         lv_obj_add_event_cb(b, onBrightnessPresetClicked, LV_EVENT_CLICKED, (void *)(uintptr_t)kBriPresets[i]);
 
         lv_obj_t *l = lv_label_create(b);
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(l, &ui_font_12, 0);
         lv_obj_set_style_text_color(l, lv_color_hex(i == 0 ? HEX_GOLD : HEX_CARD_CREAM), 0);
         lv_obj_center(l);
         s_lblPresetBtns[i] = l;
@@ -1974,7 +2170,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
 
     s_lblOptLangSub = lv_label_create(p1);
     lv_obj_set_width(s_lblOptLangSub, 254);
-    lv_obj_set_style_text_font(s_lblOptLangSub, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblOptLangSub, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblOptLangSub, lv_color_hex(HEX_INK_MUTED), 0);
     lv_obj_set_pos(s_lblOptLangSub, 0, 26);
 
@@ -1993,7 +2189,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
 
         lv_obj_t *lbl = lv_label_create(btn);
         lv_label_set_text(lbl, kLangNames[i]);
-        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(lbl, &ui_font_14, 0);
         lv_obj_center(lbl);
         s_btnLangs[i] = btn;
     }
@@ -2005,16 +2201,16 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     s_lblWifiSsid = lv_label_create(p2);
     lv_obj_set_width(s_lblWifiSsid, 254);
     lv_label_set_long_mode(s_lblWifiSsid, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblWifiSsid, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblWifiSsid, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblWifiSsid, lv_color_hex(HEX_INK), 0);
     lv_obj_set_pos(s_lblWifiSsid, 0, 28);
 
     s_lblWifiState = lv_label_create(p2);
-    lv_obj_set_style_text_font(s_lblWifiState, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblWifiState, &ui_font_14, 0);
     lv_obj_set_pos(s_lblWifiState, 0, 52);
 
     s_lblWifiIpRssi = lv_label_create(p2);
-    lv_obj_set_style_text_font(s_lblWifiIpRssi, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblWifiIpRssi, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblWifiIpRssi, lv_color_hex(HEX_INK_MUTED), 0);
     lv_obj_set_pos(s_lblWifiIpRssi, 0, 78);
 
@@ -2036,7 +2232,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     lv_obj_add_event_cb(btnScanWifi, onOpenWifiPickerClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblWifiScanBtn = lv_label_create(btnScanWifi);
-    lv_obj_set_style_text_font(s_lblWifiScanBtn, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblWifiScanBtn, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblWifiScanBtn, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_center(s_lblWifiScanBtn);
 
@@ -2051,7 +2247,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     lv_obj_add_event_cb(btnReconn, onWifiReconnectClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblWifiReconnBtn = lv_label_create(btnReconn);
-    lv_obj_set_style_text_font(s_lblWifiReconnBtn, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblWifiReconnBtn, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblWifiReconnBtn, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_center(s_lblWifiReconnBtn);
 
@@ -2067,7 +2263,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     s_lblTimerState = lv_label_create(p3);
     lv_obj_set_width(s_lblTimerState, 254);
     lv_obj_set_style_text_align(s_lblTimerState, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(s_lblTimerState, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblTimerState, &ui_font_12, 0);
     lv_obj_set_pos(s_lblTimerState, 0, 60);
 
     static const uint32_t kTimerMins[3] = {15, 25, 45};
@@ -2086,7 +2282,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
         snprintf(mTxt, sizeof(mTxt), "%u min", (unsigned)kTimerMins[i]);
         lv_obj_t *l = lv_label_create(b);
         lv_label_set_text(l, mTxt);
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(l, &ui_font_12, 0);
         lv_obj_set_style_text_color(l, lv_color_hex(HEX_INK), 0);
         lv_obj_center(l);
         s_btnTimerPresets[i] = b;
@@ -2101,7 +2297,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     lv_obj_add_event_cb(btnTPlay, onTimerToggleClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblTimerToggleBtn = lv_label_create(btnTPlay);
-    lv_obj_set_style_text_font(s_lblTimerToggleBtn, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblTimerToggleBtn, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblTimerToggleBtn, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_center(s_lblTimerToggleBtn);
 
@@ -2114,7 +2310,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     lv_obj_add_event_cb(btnTRst, onTimerResetClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblTimerResetBtn = lv_label_create(btnTRst);
-    lv_obj_set_style_text_font(s_lblTimerResetBtn, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblTimerResetBtn, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblTimerResetBtn, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_center(s_lblTimerResetBtn);
 
@@ -2123,7 +2319,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     s_optPanels[4] = p4;
 
     s_lblGoalProgress = lv_label_create(p4);
-    lv_obj_set_style_text_font(s_lblGoalProgress, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblGoalProgress, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblGoalProgress, lv_color_hex(HEX_INK), 0);
     lv_obj_set_pos(s_lblGoalProgress, 0, 32);
 
@@ -2139,7 +2335,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     s_lblGoalTarget = lv_label_create(p4);
     lv_obj_set_width(s_lblGoalTarget, 254);
     lv_obj_set_style_text_align(s_lblGoalTarget, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(s_lblGoalTarget, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblGoalTarget, &ui_font_14, 0);
     lv_obj_set_pos(s_lblGoalTarget, 0, 92);
 
     lv_obj_t *btnGoalDown = lv_btn_create(p4);
@@ -2173,23 +2369,23 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     s_optPanels[5] = p5;
 
     s_lblBotStatus = lv_label_create(p5);
-    lv_obj_set_style_text_font(s_lblBotStatus, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblBotStatus, &ui_font_14, 0);
     lv_obj_set_pos(s_lblBotStatus, 0, 28);
 
     s_lblBotStats = lv_label_create(p5);
-    lv_obj_set_style_text_font(s_lblBotStats, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblBotStats, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblBotStats, lv_color_hex(HEX_INK), 0);
     lv_obj_set_pos(s_lblBotStats, 0, 54);
 
     s_lblBotLast = lv_label_create(p5);
     lv_obj_set_width(s_lblBotLast, 254);
     lv_label_set_long_mode(s_lblBotLast, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblBotLast, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblBotLast, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblBotLast, lv_color_hex(HEX_WOOD), 0);
     lv_obj_set_pos(s_lblBotLast, 0, 76);
 
     s_lblSysMem = lv_label_create(p5);
-    lv_obj_set_style_text_font(s_lblSysMem, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblSysMem, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblSysMem, lv_color_hex(HEX_INK_MUTED), 0);
     lv_obj_set_pos(s_lblSysMem, 0, 100);
 
@@ -2204,7 +2400,7 @@ static void buildSettingsWheelScreen(lv_obj_t *scr) {
     lv_obj_add_event_cb(s_btnFpsHud, onToggleFpsHudClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblFpsHud = lv_label_create(s_btnFpsHud);
-    lv_obj_set_style_text_font(s_lblFpsHud, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblFpsHud, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblFpsHud, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_center(s_lblFpsHud);
 
@@ -2243,12 +2439,12 @@ static void buildModals(lv_obj_t *scr) {
     lv_obj_clear_flag(waxBadge, LV_OBJ_FLAG_SCROLLABLE);
 
     s_lblLetterBadge = lv_label_create(waxBadge);
-    lv_obj_set_style_text_font(s_lblLetterBadge, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblLetterBadge, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblLetterBadge, lv_color_hex(HEX_GOLD), 0);
     lv_obj_center(s_lblLetterBadge);
 
     s_lblLetterMeta = lv_label_create(letterBox);
-    lv_obj_set_style_text_font(s_lblLetterMeta, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblLetterMeta, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblLetterMeta, lv_color_hex(HEX_WOOD), 0);
     lv_obj_align(s_lblLetterMeta, LV_ALIGN_TOP_RIGHT, 0, 5);
 
@@ -2264,7 +2460,7 @@ static void buildModals(lv_obj_t *scr) {
     s_lblLetterBody = lv_label_create(bodyScroll);
     lv_obj_set_width(s_lblLetterBody, 344);
     lv_label_set_long_mode(s_lblLetterBody, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(s_lblLetterBody, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(s_lblLetterBody, &ui_font_16, 0);
     lv_obj_set_style_text_color(s_lblLetterBody, lv_color_hex(HEX_INK), 0);
 
     lv_obj_t *btnCloseL = lv_btn_create(letterBox);
@@ -2278,7 +2474,7 @@ static void buildModals(lv_obj_t *scr) {
     lv_obj_add_event_cb(btnCloseL, onCloseLetterClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblLetterSave = lv_label_create(btnCloseL);
-    lv_obj_set_style_text_font(s_lblLetterSave, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblLetterSave, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblLetterSave, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_center(s_lblLetterSave);
 
@@ -2304,20 +2500,20 @@ static void buildModals(lv_obj_t *scr) {
     lv_obj_clear_flag(oBox, LV_OBJ_FLAG_SCROLLABLE);
 
     s_lblOracleModalHdr = lv_label_create(oBox);
-    lv_obj_set_style_text_font(s_lblOracleModalHdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblOracleModalHdr, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblOracleModalHdr, lv_color_hex(HEX_WOOD), 0);
     lv_obj_align(s_lblOracleModalHdr, LV_ALIGN_TOP_MID, 0, 2);
 
     s_lblModalBook = lv_label_create(oBox);
     lv_obj_set_width(s_lblModalBook, 330);
     lv_label_set_long_mode(s_lblModalBook, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(s_lblModalBook, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(s_lblModalBook, &ui_font_20, 0);
     lv_obj_set_style_text_color(s_lblModalBook, lv_color_hex(HEX_INK), 0);
     lv_obj_set_style_text_align(s_lblModalBook, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_lblModalBook, LV_ALIGN_CENTER, 0, -14);
 
     s_lblModalPages = lv_label_create(oBox);
-    lv_obj_set_style_text_font(s_lblModalPages, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblModalPages, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblModalPages, lv_color_hex(HEX_SAGE), 0);
     lv_obj_align(s_lblModalPages, LV_ALIGN_CENTER, 0, 24);
 
@@ -2330,7 +2526,7 @@ static void buildModals(lv_obj_t *scr) {
     lv_obj_add_event_cb(btnStartRead, onAcceptOracleBook, LV_EVENT_CLICKED, nullptr);
 
     s_lblModalStart = lv_label_create(btnStartRead);
-    lv_obj_set_style_text_font(s_lblModalStart, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblModalStart, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblModalStart, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_center(s_lblModalStart);
 
@@ -2343,7 +2539,7 @@ static void buildModals(lv_obj_t *scr) {
     lv_obj_add_event_cb(btnLater, onCloseOracleModal, LV_EVENT_CLICKED, nullptr);
 
     s_lblModalLater = lv_label_create(btnLater);
-    lv_obj_set_style_text_font(s_lblModalLater, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblModalLater, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblModalLater, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_center(s_lblModalLater);
 
@@ -2369,7 +2565,7 @@ static void buildModals(lv_obj_t *scr) {
     lv_obj_clear_flag(pickerBox, LV_OBJ_FLAG_SCROLLABLE);
 
     s_lblWifiPickerHdr = lv_label_create(pickerBox);
-    lv_obj_set_style_text_font(s_lblWifiPickerHdr, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblWifiPickerHdr, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblWifiPickerHdr, lv_color_hex(HEX_WOOD), 0);
     lv_obj_align(s_lblWifiPickerHdr, LV_ALIGN_TOP_LEFT, 4, 4);
 
@@ -2426,7 +2622,7 @@ static void buildModals(lv_obj_t *scr) {
     s_lblWifiPassSsid = lv_label_create(s_wifiPassOverlay);
     lv_obj_set_width(s_lblWifiPassSsid, 368);
     lv_label_set_long_mode(s_lblWifiPassSsid, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_lblWifiPassSsid, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lblWifiPassSsid, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_lblWifiPassSsid, lv_color_hex(HEX_WOOD), 0);
     lv_obj_set_pos(s_lblWifiPassSsid, 10, 7);
 
@@ -2439,7 +2635,7 @@ static void buildModals(lv_obj_t *scr) {
     lv_obj_add_event_cb(btnCancelPass, onCancelWifiPassClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblWifiCancelBtn = lv_label_create(btnCancelPass);
-    lv_obj_set_style_text_font(s_lblWifiCancelBtn, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblWifiCancelBtn, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblWifiCancelBtn, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_center(s_lblWifiCancelBtn);
 
@@ -2451,7 +2647,7 @@ static void buildModals(lv_obj_t *scr) {
     lv_obj_set_style_bg_color(s_taWifiPass, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_set_style_border_color(s_taWifiPass, lv_color_hex(HEX_GOLD), 0);
     lv_obj_set_style_border_width(s_taWifiPass, 2, 0);
-    lv_obj_set_style_text_font(s_taWifiPass, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(s_taWifiPass, &ui_font_16, 0);
     lv_obj_set_style_text_color(s_taWifiPass, lv_color_hex(HEX_INK), 0);
 
     lv_obj_t *btnEye = lv_btn_create(s_wifiPassOverlay);
@@ -2478,24 +2674,133 @@ static void buildModals(lv_obj_t *scr) {
     lv_obj_add_event_cb(btnConn, onSubmitWifiPassClicked, LV_EVENT_CLICKED, nullptr);
 
     s_lblWifiConnBtn = lv_label_create(btnConn);
-    lv_obj_set_style_text_font(s_lblWifiConnBtn, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lblWifiConnBtn, &ui_font_12, 0);
     lv_obj_set_style_text_color(s_lblWifiConnBtn, lv_color_hex(HEX_CARD_CREAM), 0);
     lv_obj_center(s_lblWifiConnBtn);
 
     s_kbWifi = lv_keyboard_create(s_wifiPassOverlay);
     lv_obj_set_size(s_kbWifi, LCD_WIDTH, 194);
-    lv_obj_set_pos(s_kbWifi, 0, 78);
+    lv_obj_align(s_kbWifi, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_pad_all(s_kbWifi, 4, LV_PART_MAIN);
+    lv_obj_set_style_pad_row(s_kbWifi, 4, LV_PART_MAIN);
+    lv_obj_set_style_pad_column(s_kbWifi, 4, LV_PART_MAIN);
     lv_keyboard_set_textarea(s_kbWifi, s_taWifiPass);
     lv_obj_set_style_bg_color(s_kbWifi, lv_color_hex(HEX_WOOD), LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_kbWifi, lv_color_hex(HEX_CARD_CREAM), LV_PART_ITEMS);
     lv_obj_set_style_text_color(s_kbWifi, lv_color_hex(HEX_INK), LV_PART_ITEMS);
     lv_obj_set_style_border_color(s_kbWifi, lv_color_hex(HEX_WOOD_DARK), LV_PART_ITEMS);
     lv_obj_set_style_border_width(s_kbWifi, 1, LV_PART_ITEMS);
-    lv_obj_set_style_text_font(s_kbWifi, &lv_font_montserrat_16, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(s_kbWifi, &ui_font_16, LV_PART_ITEMS);
     lv_obj_add_event_cb(s_kbWifi, onWifiKeyboardEvent, LV_EVENT_ALL, nullptr);
+
+    // --- Modal 5: Ficha Detallada de Libro + Portada ---
+    s_bookDetailOverlay = lv_obj_create(scr);
+    lv_obj_set_size(s_bookDetailOverlay, LCD_WIDTH, LCD_HEIGHT);
+    lv_obj_center(s_bookDetailOverlay);
+    lv_obj_set_style_radius(s_bookDetailOverlay, 0, 0);
+    lv_obj_set_style_bg_color(s_bookDetailOverlay, lv_color_hex(0x1E1812), 0);
+    lv_obj_set_style_bg_opa(s_bookDetailOverlay, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(s_bookDetailOverlay, 0, 0);
+    lv_obj_clear_flag(s_bookDetailOverlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_bookDetailOverlay, LV_OBJ_FLAG_HIDDEN);
+
+    s_bookDetailCard = lv_obj_create(s_bookDetailOverlay);
+    lv_obj_set_size(s_bookDetailCard, 430, 232);
+    lv_obj_center(s_bookDetailCard);
+    lv_obj_set_style_radius(s_bookDetailCard, 12, 0);
+    lv_obj_set_style_bg_color(s_bookDetailCard, lv_color_hex(HEX_PARCHMENT), 0);
+    lv_obj_set_style_border_width(s_bookDetailCard, 3, 0);
+    lv_obj_set_style_border_color(s_bookDetailCard, lv_color_hex(HEX_GOLD), 0);
+    lv_obj_set_style_pad_all(s_bookDetailCard, 12, 0);
+    lv_obj_clear_flag(s_bookDetailCard, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *coverFrame = lv_obj_create(s_bookDetailCard);
+    lv_obj_set_size(coverFrame, COVER_IMG_WIDTH + 6, COVER_IMG_HEIGHT + 6);
+    lv_obj_align(coverFrame, LV_ALIGN_TOP_LEFT, 0, 4);
+    lv_obj_set_style_radius(coverFrame, 6, 0);
+    lv_obj_set_style_bg_color(coverFrame, lv_color_hex(HEX_WOOD_DARK), 0);
+    lv_obj_set_style_border_color(coverFrame, lv_color_hex(HEX_GOLD), 0);
+    lv_obj_set_style_border_width(coverFrame, 2, 0);
+    lv_obj_set_style_pad_all(coverFrame, 1, 0);
+    lv_obj_clear_flag(coverFrame, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_imgDetailCover = lv_img_create(coverFrame);
+    lv_obj_set_size(s_imgDetailCover, COVER_IMG_WIDTH, COVER_IMG_HEIGHT);
+    lv_obj_center(s_imgDetailCover);
+    lv_obj_add_flag(s_imgDetailCover, LV_OBJ_FLAG_HIDDEN);
+
+    s_detailCoverFallback = lv_obj_create(coverFrame);
+    lv_obj_set_size(s_detailCoverFallback, COVER_IMG_WIDTH, COVER_IMG_HEIGHT);
+    lv_obj_center(s_detailCoverFallback);
+    lv_obj_set_style_radius(s_detailCoverFallback, 4, 0);
+    lv_obj_set_style_bg_color(s_detailCoverFallback, lv_color_hex(HEX_WOOD), 0);
+    lv_obj_set_style_border_width(s_detailCoverFallback, 0, 0);
+    lv_obj_set_style_pad_all(s_detailCoverFallback, 6, 0);
+    lv_obj_clear_flag(s_detailCoverFallback, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_lblDetailCoverTitle = lv_label_create(s_detailCoverFallback);
+    lv_obj_set_width(s_lblDetailCoverTitle, COVER_IMG_WIDTH - 12);
+    lv_label_set_long_mode(s_lblDetailCoverTitle, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(s_lblDetailCoverTitle, &ui_font_12, 0);
+    lv_obj_set_style_text_color(s_lblDetailCoverTitle, lv_color_hex(HEX_GOLD), 0);
+    lv_obj_set_style_text_align(s_lblDetailCoverTitle, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(s_lblDetailCoverTitle);
+
+    s_lblDetailTitle = lv_label_create(s_bookDetailCard);
+    lv_obj_set_width(s_lblDetailTitle, 294);
+    lv_label_set_long_mode(s_lblDetailTitle, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(s_lblDetailTitle, &ui_font_16, 0);
+    lv_obj_set_style_text_color(s_lblDetailTitle, lv_color_hex(HEX_INK), 0);
+    lv_obj_set_pos(s_lblDetailTitle, 108, 4);
+
+    s_lblDetailAuthor = lv_label_create(s_bookDetailCard);
+    lv_obj_set_width(s_lblDetailAuthor, 294);
+    lv_label_set_long_mode(s_lblDetailAuthor, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(s_lblDetailAuthor, &ui_font_14, 0);
+    lv_obj_set_style_text_color(s_lblDetailAuthor, lv_color_hex(HEX_WOOD), 0);
+    lv_obj_set_pos(s_lblDetailAuthor, 108, 26);
+
+    s_lblDetailMeta = lv_label_create(s_bookDetailCard);
+    lv_obj_set_width(s_lblDetailMeta, 294);
+    lv_label_set_long_mode(s_lblDetailMeta, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(s_lblDetailMeta, &ui_font_12, 0);
+    lv_obj_set_style_text_color(s_lblDetailMeta, lv_color_hex(HEX_INK_MUTED), 0);
+    lv_obj_set_style_text_line_space(s_lblDetailMeta, 3, 0);
+    lv_obj_set_pos(s_lblDetailMeta, 108, 52);
+
+    lv_obj_t *btnDetailRead = lv_btn_create(s_bookDetailCard);
+    lv_obj_set_size(btnDetailRead, 152, 34);
+    lv_obj_align(btnDetailRead, LV_ALIGN_BOTTOM_LEFT, 108, -2);
+    lv_obj_set_style_radius(btnDetailRead, 8, 0);
+    lv_obj_set_style_bg_color(btnDetailRead, lv_color_hex(HEX_SAGE), 0);
+    lv_obj_set_style_border_color(btnDetailRead, lv_color_hex(HEX_GOLD), 0);
+    lv_obj_set_style_border_width(btnDetailRead, 2, 0);
+    lv_obj_set_style_shadow_width(btnDetailRead, 0, 0);
+    lv_obj_add_event_cb(btnDetailRead, onDetailReadClicked, LV_EVENT_CLICKED, nullptr);
+
+    s_lblDetailReadBtn = lv_label_create(btnDetailRead);
+    lv_label_set_text(s_lblDetailReadBtn, tr().detailReadBtn);
+    lv_obj_set_style_text_font(s_lblDetailReadBtn, &ui_font_12, 0);
+    lv_obj_set_style_text_color(s_lblDetailReadBtn, lv_color_hex(HEX_CARD_CREAM), 0);
+    lv_obj_center(s_lblDetailReadBtn);
+
+    lv_obj_t *btnDetailClose = lv_btn_create(s_bookDetailCard);
+    lv_obj_set_size(btnDetailClose, 126, 34);
+    lv_obj_align(btnDetailClose, LV_ALIGN_BOTTOM_RIGHT, -2, -2);
+    lv_obj_set_style_radius(btnDetailClose, 8, 0);
+    lv_obj_set_style_bg_color(btnDetailClose, lv_color_hex(HEX_WOOD), 0);
+    lv_obj_set_style_shadow_width(btnDetailClose, 0, 0);
+    lv_obj_add_event_cb(btnDetailClose, onDetailCloseClicked, LV_EVENT_CLICKED, nullptr);
+
+    s_lblDetailCloseBtn = lv_label_create(btnDetailClose);
+    lv_label_set_text(s_lblDetailCloseBtn, tr().detailCloseBtn);
+    lv_obj_set_style_text_font(s_lblDetailCloseBtn, &ui_font_12, 0);
+    lv_obj_set_style_text_color(s_lblDetailCloseBtn, lv_color_hex(HEX_CARD_CREAM), 0);
+    lv_obj_center(s_lblDetailCloseBtn);
 }
 
 void ui_journal_init() {
+    ui_fonts_init();
     lv_obj_t *scr = lv_scr_act();
     lv_obj_set_style_bg_color(scr, lv_color_hex(HEX_PARCHMENT), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);

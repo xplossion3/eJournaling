@@ -5,6 +5,7 @@
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <esp_wifi.h>
 #include <UniversalTelegramBot.h>
 #include <ArduinoJson.h>
 #include <LittleFS.h>
@@ -92,25 +93,15 @@ String backend_sanitize_text(const String &input) {
         if ((c == 0xC2 || c == 0xC3) && (i + 1 < len)) {
             uint8_t c2 = bytes[++i];
             uint16_t code = (c == 0xC2) ? c2 : (uint16_t)(c2 + 0x40);
-            switch (code) {
-                case 0xA1: out += '!'; break;
-                case 0xAB: out += '"'; break;
-                case 0xB0: out += "\xC2\xB0"; break;
-                case 0xBB: out += '"'; break;
-                case 0xBF: out += '?'; break;
-                case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4: case 0xC5: out += 'A'; break;
-                case 0xC8: case 0xC9: case 0xCA: case 0xCB: out += 'E'; break;
-                case 0xCC: case 0xCD: case 0xCE: case 0xCF: out += 'I'; break;
-                case 0xD1: out += 'N'; break;
-                case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: out += 'O'; break;
-                case 0xD9: case 0xDA: case 0xDB: case 0xDC: out += 'U'; break;
-                case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5: out += 'a'; break;
-                case 0xE8: case 0xE9: case 0xEA: case 0xEB: out += 'e'; break;
-                case 0xEC: case 0xED: case 0xEE: case 0xEF: out += 'i'; break;
-                case 0xF1: out += 'n'; break;
-                case 0xF2: case 0xF3: case 0xF4: case 0xF5: case 0xF6: out += 'o'; break;
-                case 0xF9: case 0xFA: case 0xFB: case 0xFC: out += 'u'; break;
-                default: break;
+            if (code == 0xAB || code == 0xBB) {
+                out += '"';
+            } else if (code == 0xA1 || code == 0xB0 || code == 0xB7 || code == 0xBF ||
+                       (code >= 0xC0 && code <= 0xC5) || (code >= 0xC7 && code <= 0xCF) ||
+                       (code >= 0xD1 && code <= 0xD6) || (code >= 0xD9 && code <= 0xDC) ||
+                       (code >= 0xE0 && code <= 0xE5) || (code >= 0xE7 && code <= 0xEF) ||
+                       (code >= 0xF1 && code <= 0xF6) || (code >= 0xF9 && code <= 0xFC)) {
+                out += (char)c;
+                out += (char)c2;
             }
             continue;
         }
@@ -262,45 +253,14 @@ static bool saveWifiNetworksToFlash() {
 }
 
 // ----------------------------------------------------------------------------
-// Semilla inicial acogedora si no existe /journal_data.json
+// Estado inicial limpio de primer arranque si no existe /journal_data.json
 // ----------------------------------------------------------------------------
 static void seedDefaultJournal() {
     s_state.books.clear();
-
-    auto addSeedBook = [](const char *t, const char *a, BookFormat fmt, uint16_t tot, uint16_t cur, bool done) {
-        BookEntry b;
-        b.title       = t;
-        b.author      = a;
-        b.format      = fmt;
-        b.totalPages  = tot;
-        b.currentPage = cur;
-        b.estMinutes  = backend_calc_minutes_for_format_pages(tot, fmt);
-        b.completed   = done;
-        s_state.books.push_back(b);
-    };
-
-    addSeedBook("La Sombra del Viento", "Carlos Ruiz Zafon", BookFormat::FISICO, 528, 184, false);
-    addSeedBook("El Nombre del Viento", "Patrick Rothfuss", BookFormat::EBOOK, 880, 0, false);
-    addSeedBook("Piranesi", "Susanna Clarke", BookFormat::FISICO, 272, 0, false);
-    addSeedBook("Pedro Paramo", "Juan Rulfo", BookFormat::FISICO, 136, 136, true);
-    addSeedBook("El Principito", "Antoine de Saint-Exupery", BookFormat::EBOOK, 112, 112, true);
-    s_state.activeBookIndex = 0;
-
+    s_state.activeBookIndex = -1;
     s_state.quotes.clear();
-    s_state.quotes.push_back({
-        "\"Los libros son espejos: solo se ve en ellos lo que uno ya lleva dentro.\"",
-        "Carlos Ruiz Zafon"
-    });
-    s_state.quotes.push_back({
-        "\"Solo con el corazon se puede ver bien; lo esencial es invisible a los ojos.\"",
-        "Antoine de Saint-Exupery"
-    });
-    s_state.quotes.push_back({
-        "\"Siempre imagine que el Paraiso seria algun tipo de biblioteca.\"",
-        "Jorge Luis Borges"
-    });
 
-    s_state.letter.message    = "Bienvenido a tu rincon de lectura.\nAbre tu bot de Telegram y pulsa /start para elegir idioma y anadir libros, citas o cartas.";
+    s_state.letter.message    = "Bienvenido a tu rincon de lectura.\nConecta el WiFi desde Ajustes y abre tu bot de Telegram (/start) para elegir idioma y anadir tus libros, citas o cartas.";
     s_state.letter.receivedAt = "Carta de bienvenida";
     s_state.letter.unread     = true;
     s_newLetterEvt            = true;
@@ -349,6 +309,9 @@ static bool loadJournalFromFlash() {
         uint16_t defMins  = backend_calc_minutes_for_format_pages(entry.totalPages, entry.format);
         entry.estMinutes  = (uint16_t)(b["estMinutes"] | defMins);
         entry.completed   = b["completed"] | (entry.currentPage >= entry.totalPages);
+        entry.publishYear = (uint16_t)(b["year"] | 0);
+        entry.edition     = backend_sanitize_text(b["edition"] | "");
+        entry.coverPath   = String((const char *)(b["cover"] | ""));
         s_state.books.push_back(entry);
     }
 
@@ -431,6 +394,9 @@ static bool saveJournalToFlash() {
         o["current"]    = b.currentPage;
         o["estMinutes"] = b.estMinutes;
         o["completed"]  = b.completed;
+        if (b.publishYear > 0) o["year"] = b.publishYear;
+        if (b.edition.length() > 0) o["edition"] = b.edition;
+        if (b.coverPath.length() > 0) o["cover"] = b.coverPath;
     }
 
     JsonArray quotesArr = doc.createNestedArray("quotes");
@@ -463,11 +429,99 @@ static bool hasValidBotConfig() {
 }
 
 // ----------------------------------------------------------------------------
+// Diagnostico y Dominio Regulatorio WiFi (Europa / Italia: canales 1-13)
+// ----------------------------------------------------------------------------
+static const char *wifiAuthModeToStr(wifi_auth_mode_t mode) {
+    switch (mode) {
+        case WIFI_AUTH_OPEN:            return "OPEN";
+        case WIFI_AUTH_WEP:             return "WEP";
+        case WIFI_AUTH_WPA_PSK:         return "WPA_PSK";
+        case WIFI_AUTH_WPA2_PSK:        return "WPA2_PSK";
+        case WIFI_AUTH_WPA_WPA2_PSK:    return "WPA_WPA2_PSK";
+        case WIFI_AUTH_WPA2_ENTERPRISE: return "WPA2_ENT";
+#ifdef WIFI_AUTH_WPA3_PSK
+        case WIFI_AUTH_WPA3_PSK:        return "WPA3_PSK";
+#endif
+#ifdef WIFI_AUTH_WPA2_WPA3_PSK
+        case WIFI_AUTH_WPA2_WPA3_PSK:   return "WPA2_WPA3_PSK";
+#endif
+        default:                        return "OTHER";
+    }
+}
+
+static void logWifiDiagState(const char *tag) {
+    wifi_country_t c = {};
+    esp_err_t err = esp_wifi_get_country(&c);
+    if (err == ESP_OK) {
+        Serial.printf("[%s] Country: %.2s | Canales: %u..%u | MaxTX: %d dBm | Policy: %s\n",
+                      tag,
+                      c.cc,
+                      (unsigned)c.schan,
+                      (unsigned)(c.schan + c.nchan - 1),
+                      (int)c.max_tx_power,
+                      (c.policy == WIFI_COUNTRY_POLICY_MANUAL) ? "MANUAL" : "AUTO");
+    } else {
+        Serial.printf("[%s] esp_wifi_get_country fallo: %s\n", tag, esp_err_to_name(err));
+    }
+
+    Serial.printf("[%s] Mode: %d (STA=1) | Status: %d | TX Power: %d (0.25dBm units)\n",
+                  tag,
+                  (int)WiFi.getMode(),
+                  (int)WiFi.status(),
+                  (int)WiFi.getTxPower());
+}
+
+static void applyItalyRegulatoryDomain() {
+    wifi_country_t country = {};
+    country.cc[0]        = 'I';
+    country.cc[1]        = 'T';
+    country.cc[2]        = '\0';
+    country.schan        = 1;
+    country.nchan        = 13;
+    country.max_tx_power = 20;
+    country.policy       = WIFI_COUNTRY_POLICY_MANUAL;
+
+    esp_err_t err = esp_wifi_set_country(&country);
+    if (err != ESP_OK) {
+        Serial.printf("[WiFi C0] ERROR esp_wifi_set_country(IT): %s\n", esp_err_to_name(err));
+    } else {
+        Serial.println("[WiFi C0] Dominio regulatorio fijado a Italia (IT, canales 1-13, MANUAL)");
+    }
+    logWifiDiagState("WiFi DIAG");
+}
+
+// ----------------------------------------------------------------------------
 // Escaner y Auto-Selector Multi-WiFi en Core 0
 // ----------------------------------------------------------------------------
 static void performWifiScanOnCore0(bool alsoPickBestSavedIfDisconnected) {
-    Serial.println("[WiFi C0] Escaneando redes cercanas...");
-    int n = WiFi.scanNetworks(false, false, false, 200);
+    Serial.println("[WiFi DIAG] --- Iniciando escaneo activo (canales 1-13, redes ocultas incluidas) ---");
+    logWifiDiagState("WiFi DIAG");
+
+    if (WiFi.status() != WL_CONNECTED) {
+        WiFi.disconnect(false, false);
+        delay(80);
+        Serial.println("[WiFi DIAG] Desconexion previa limpia ejecutada (STA inactiva).");
+    }
+
+    WiFi.scanDelete();
+    int n = WiFi.scanNetworks(false, true, false, 300);
+    Serial.printf("[WiFi DIAG] Resultado bruto WiFi.scanNetworks(): %d\n", n);
+
+    if (n > 0) {
+        for (int i = 0; i < n; ++i) {
+            String rawSsid = WiFi.SSID(i);
+            Serial.printf("  [%02d] SSID: %-28s | RSSI: %4d dBm | CH: %2d | Auth: %s\n",
+                          i,
+                          rawSsid.length() > 0 ? rawSsid.c_str() : "<OCULTA>",
+                          (int)WiFi.RSSI(i),
+                          (int)WiFi.channel(i),
+                          wifiAuthModeToStr(WiFi.encryptionType(i)));
+        }
+    } else if (n == 0) {
+        Serial.println("[WiFi DIAG] 0 redes detectadas en canales 1-13.");
+    } else {
+        Serial.printf("[WiFi DIAG] ERROR en escaneo (codigo %d).\n", n);
+    }
 
     std::vector<ScannedWifiNet> found;
     String bestSavedSsid  = "";
@@ -553,7 +607,11 @@ static void backendSyncTask(void *param) {
     (void)param;
 
     const bool botConfigured = hasValidBotConfig();
+    WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    applyItalyRegulatoryDomain();
+    WiFi.setTxPower(WIFI_POWER_19_5dBm);
     WiFi.setAutoReconnect(true);
 
     String initialSsid = "";
@@ -719,34 +777,38 @@ static void backendSyncTask(void *param) {
             }
         }
 
-        // 4. Polling asincrono a Telegram Bot (Mensajes + Botones Inline) en Core 0
+        // 4. Polling asincrono a Telegram Bot (Mensajes + Botones Inline + Fotos) en Core 0
         if (isConn && botConfigured && s_bot && (now - lastPollMs >= TELEGRAM_POLL_INTERVAL_MS)) {
             lastPollMs = now;
-            int numNew = s_bot->getUpdates(s_bot->last_message_received + 1);
-            while (numNew > 0) {
-                for (int i = 0; i < numNew; ++i) {
-                    const telegramMessage &m = s_bot->messages[i];
-                    String allowed(TELEGRAM_ALLOWED_CHAT_ID);
-                    if (allowed.length() > 0 && m.chat_id != allowed) {
-                        continue;
+            String allowed(TELEGRAM_ALLOWED_CHAT_ID);
+            if (telegram_bot_is_waiting_photo()) {
+                telegram_bot_poll_photo_or_update(*s_bot, allowed);
+            } else {
+                int numNew = s_bot->getUpdates(s_bot->last_message_received + 1);
+                while (numNew > 0) {
+                    for (int i = 0; i < numNew; ++i) {
+                        const telegramMessage &m = s_bot->messages[i];
+                        if (allowed.length() > 0 && m.chat_id != allowed) {
+                            continue;
+                        }
+
+                        Serial.printf("[Telegram %s] Chat %s -> %s\n",
+                                      m.type.c_str(), m.chat_id.c_str(), m.text.c_str());
+
+                        spotify_client_set_last_telegram_chat(m.chat_id);
+
+                        if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                            s_state.telegramRxCount++;
+                            s_state.lastTelegramCmd = backend_sanitize_text(m.text);
+                            s_state.lastTelegramAt  = backend_now_timestamp(false);
+                            s_uiDirty               = true;
+                            xSemaphoreGive(s_mutex);
+                        }
+
+                        telegram_bot_handle_update(*s_bot, m);
                     }
-
-                    Serial.printf("[Telegram %s] Chat %s -> %s\n",
-                                  m.type.c_str(), m.chat_id.c_str(), m.text.c_str());
-
-                    spotify_client_set_last_telegram_chat(m.chat_id);
-
-                    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                        s_state.telegramRxCount++;
-                        s_state.lastTelegramCmd = backend_sanitize_text(m.text);
-                        s_state.lastTelegramAt  = backend_now_timestamp(false);
-                        s_uiDirty               = true;
-                        xSemaphoreGive(s_mutex);
-                    }
-
-                    telegram_bot_handle_update(*s_bot, m);
+                    numNew = s_bot->getUpdates(s_bot->last_message_received + 1);
                 }
-                numNew = s_bot->getUpdates(s_bot->last_message_received + 1);
             }
         }
 
@@ -850,21 +912,47 @@ bool backend_consume_ui_dirty(bool &outNewLetter) {
     return dirty;
 }
 
-void backend_add_book(const BookEntry &newBook, bool makeActive) {
-    if (!s_mutex) return;
+int backend_add_book(const BookEntry &newBook, bool makeActive) {
+    int addedIdx = -1;
+    if (!s_mutex) return -1;
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(300)) == pdTRUE) {
         if (s_state.books.size() >= 24) {
+            String oldCover = s_state.books[0].coverPath;
+            if (oldCover.length() > 0 && s_fsMounted && LittleFS.exists(oldCover)) {
+                LittleFS.remove(oldCover);
+            }
             s_state.books.erase(s_state.books.begin());
             if (s_state.activeBookIndex > 0) s_state.activeBookIndex--;
         }
         s_state.books.push_back(newBook);
+        addedIdx = (int)s_state.books.size() - 1;
         if (makeActive || s_state.activeBookIndex < 0) {
-            s_state.activeBookIndex = (int)s_state.books.size() - 1;
+            s_state.activeBookIndex = addedIdx;
         }
         s_uiDirty     = true;
         s_savePending = true;
         xSemaphoreGive(s_mutex);
     }
+    return addedIdx;
+}
+
+bool backend_set_book_cover(int bookIndex, const String &coverPath) {
+    if (!s_mutex) return false;
+    bool ok = false;
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+        if (bookIndex >= 0 && bookIndex < (int)s_state.books.size()) {
+            String oldCover = s_state.books[bookIndex].coverPath;
+            if (oldCover.length() > 0 && oldCover != coverPath && s_fsMounted && LittleFS.exists(oldCover)) {
+                LittleFS.remove(oldCover);
+            }
+            s_state.books[bookIndex].coverPath = coverPath;
+            s_uiDirty     = true;
+            s_savePending = true;
+            ok            = true;
+        }
+        xSemaphoreGive(s_mutex);
+    }
+    return ok;
 }
 
 void backend_add_quote(const String &quoteText) {
@@ -914,6 +1002,25 @@ void backend_update_active_book_page(uint16_t newPage) {
             }
             b.currentPage = newPage;
             b.completed   = (b.currentPage >= b.totalPages);
+            s_savePending = true;
+        }
+        xSemaphoreGive(s_mutex);
+    }
+}
+
+void backend_cycle_active_book_format() {
+    if (!s_mutex) return;
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        if (s_state.activeBookIndex >= 0 && s_state.activeBookIndex < (int)s_state.books.size()) {
+            BookEntry &b = s_state.books[s_state.activeBookIndex];
+            switch (b.format) {
+                case BookFormat::FISICO: b.format = BookFormat::EBOOK;  break;
+                case BookFormat::EBOOK:  b.format = BookFormat::PDF;    break;
+                case BookFormat::PDF:
+                default:                 b.format = BookFormat::FISICO; break;
+            }
+            b.estMinutes  = backend_calc_minutes_for_format_pages(b.totalPages, b.format);
+            s_uiDirty     = true;
             s_savePending = true;
         }
         xSemaphoreGive(s_mutex);
